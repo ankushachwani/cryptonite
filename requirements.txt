@@ -1,0 +1,8 @@
+# Host-side Python dependencies (firmware builds with PlatformIO, see benchmark/firmware/platformio.ini)
+numpy
+pandas
+matplotlib
+pyserial        # benchmark/host/*: serial driver, runs on the machine the ESP32 is plugged into
+# model training / int8 export only (Colab or a workstation):
+torch
+torchaudio

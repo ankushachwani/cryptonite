@@ -1,0 +1,123 @@
+// Benchmark firmware: line-based serial protocol driven by benchmark/host/*.py.
+//   PING | INFO | BENCH <model> <kernel> <reps> (+1 input frame) | RUN <model> <kernel> <n> (+n input frames)
+//   kernel: 0 naive CPU, 1 optimised CPU, 2 RSA (packable conv/fc on the MPI accelerator; planned before READY; switches via RSA_OPT)
+//   RSA_CHAR | RSA_LAYERS <model> | RSA_OVERLAP | RSA_OPT <mask> ...   (see rsa_bench.cpp)
+// Input frame: 0xA5 0x5A, n_in int8 bytes, CRC16-CCITT (big endian). Device answers one text line per frame.
+#include <Arduino.h>
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "kws_engine.h"
+#include "rsa_bench.h"
+
+#ifndef BAUD
+#define BAUD 115200
+#endif
+
+static uint16_t crc16(const uint8_t* d, size_t n) {
+  uint16_t c = 0xFFFF;
+  for (size_t i = 0; i < n; i++) { c ^= (uint16_t)d[i] << 8; for (int k = 0; k < 8; k++) c = (c & 0x8000) ? (c << 1) ^ 0x1021 : c << 1; }
+  return c;
+}
+static bool readFrame(uint8_t* buf, size_t n, uint32_t timeout_ms = 5000) {
+  uint32_t t0 = millis(); size_t got = 0; int state = 0;
+  while (millis() - t0 < timeout_ms) {                         // hunt for the 0xA5 0x5A preamble
+    if (!Serial.available()) continue;
+    int c = Serial.read();
+    if (state == 0) state = (c == 0xA5); else state = (c == 0x5A) ? 2 : (c == 0xA5);
+    if (state == 2) break;
+  }
+  if (state != 2) return false;
+  while (got < n + 2 && millis() - t0 < timeout_ms) { if (Serial.available()) buf[got++] = Serial.read(); }
+  if (got < n + 2) return false;
+  return crc16(buf, n) == (uint16_t)((buf[n] << 8) | buf[n + 1]);
+}
+static String readLine() { String s = Serial.readStringUntil('\n'); s.trim(); return s; }
+
+static uint8_t* g_arena = nullptr;
+static bool alloc_arena(const Model& m) {
+  g_arena = (uint8_t*)heap_caps_malloc(m.h->arena + 16, MALLOC_CAP_8BIT);
+  if (!g_arena) Serial.printf("ERR arena alloc %u failed (free %u, largest %u)\n", m.h->arena, ESP.getFreeHeap(), heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+  return g_arena != nullptr;
+}
+static void free_arena() { if (g_arena) heap_caps_free(g_arena); g_arena = nullptr; }
+
+static void cmd_info() {
+  Serial.printf("CHIP model=%s rev=%d cores=%d cpu_mhz=%d flash_kb=%u heap_free=%u heap_largest=%u sdk=%s\n", ESP.getChipModel(), ESP.getChipRevision(),
+                ESP.getChipCores(), getCpuFrequencyMhz(), ESP.getFlashChipSize() / 1024, ESP.getFreeHeap(),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), ESP.getSdkVersion());
+  for (int i = 0; i < kws_model_count(); i++) {
+    Model m; if (!kws_model_get(i, &m)) { Serial.printf("MODEL %d BAD\n", i); continue; }
+    Serial.printf("MODEL %d key=%s ops=%u arena=%u params=%u macs=%u in=%u s_in=%.9g\n", i, m.key, m.h->n_ops, m.h->arena, m.h->params, m.h->macs, m.h->in_n, m.h->s_in);
+  }
+  Serial.println("END");
+}
+
+static const char* OPN[] = {"conv", "fc", "add", "affine", "gapfc"};
+
+static void cmd_bench(int mi, int kernel, int reps, int ram) {
+  Model m; if (!kws_model_get(mi, &m)) { Serial.println("ERR model"); return; }
+  if (ram && !kws_model_to_ram(&m)) { Serial.println("ERR weights do not fit in RAM"); return; }
+  if (!alloc_arena(m)) return;
+  if (kernel == K_RSA) Serial.printf("PLAN ms=%.1f\n", rsa_prepare(m));
+  Serial.printf("READY %u\n", m.h->in_n);
+  static int8_t in[5000];
+  if (!readFrame((uint8_t*)in, m.h->in_n)) { Serial.println("ERR frame"); free_arena(); return; }
+  static uint64_t opc[80]; memset(opc, 0, sizeof opc);
+  kws_infer(m, kernel, in, g_arena, nullptr);                  // warm-up (fills flash cache with the weights that fit)
+  rsa_reset_stats();
+  double sum = 0, sum2 = 0, mn = 1e30, mx = 0; int pred = 0;     // microseconds (64-bit timer: RSA inferences can exceed the 17.9 s cycle-counter wrap)
+  for (int r = 0; r < reps; r++) {
+    int64_t t0 = esp_timer_get_time();
+    pred = kws_infer(m, kernel, in, g_arena, opc);
+    double dt = (double)(esp_timer_get_time() - t0);
+    sum += dt; sum2 += dt * dt; if (dt < mn) mn = dt; if (dt > mx) mx = dt;
+  }
+  double mean = sum / reps, sd = sqrt(max(0.0, sum2 / reps - mean * mean)); const double mhz = getCpuFrequencyMhz();
+  Serial.printf("B key=%s ram=%d kernel=%d reps=%d pred=%d mean_us=%.1f min_us=%.1f max_us=%.1f std_us=%.2f macs=%u\n", m.key, (int)m.in_ram, kernel, reps, pred,
+                mean, mn, mx, sd, m.h->macs);
+  for (uint32_t i = 0; i < m.h->n_ops; i++) {
+    const OpRec& o = m.ops[i]; char rx[200] = "";
+    if (kernel == K_RSA && (o.type == OP_CONV || o.type == OP_FC)) rsa_op_fields(i, reps, rx, sizeof rx);
+    Serial.printf("OP %u type=%s dw=%d k=%u macs=%u in=%dx%dx%d out=%dx%dx%d kh=%d kw=%d stride=%d us=%.1f%s\n", i, OPN[o.type], o.flags & 1, o.k, o.macs, o.ih, o.iw, o.cin,
+                  o.oh, o.ow, o.cout, o.kh, o.kw, o.sh, opc[i] / mhz / reps, rx);
+  }
+  Serial.println("END"); free_arena(); kws_model_free_ram(); rsa_release();
+}
+
+static void cmd_run(int mi, int kernel, int n) {
+  Model m; if (!kws_model_get(mi, &m)) { Serial.println("ERR model"); return; }
+  if (!alloc_arena(m)) return;
+  if (kernel == K_RSA) Serial.printf("PLAN ms=%.1f\n", rsa_prepare(m));
+  Serial.printf("READY %u\n", m.h->in_n);
+  static int8_t in[5000];
+  for (int i = 0; i < n; i++) {
+    bool ok = false;
+    for (int tries = 0; tries < 3 && !ok; tries++) { ok = readFrame((uint8_t*)in, m.h->in_n); if (!ok) { Serial.printf("R %d BAD\n", i); } }
+    if (!ok) break;
+    int64_t t0 = esp_timer_get_time();
+    int pred = kws_infer(m, kernel, in, g_arena, nullptr);
+    double dt = (double)(esp_timer_get_time() - t0);
+    Serial.printf("R %d %d %.1f", i, pred, dt);
+    for (uint32_t k = 0; k < m.h->n_cls; k++) Serial.printf(" %d", kws_acc[k]);
+    Serial.println();
+  }
+  Serial.println("END"); free_arena(); rsa_release();
+}
+
+void setup() {
+  Serial.setRxBufferSize(16384);
+  Serial.begin(BAUD); Serial.setTimeout(2000); delay(300);
+  Serial.println("\nREADY kws-bench v1");
+}
+
+void loop() {
+  if (!Serial.available()) return;
+  String l = readLine(); if (!l.length()) return;
+  char cmd[24] = {0}; int a = 0, b = 0, c = 0, d = 0; sscanf(l.c_str(), "%23s %d %d %d %d", cmd, &a, &b, &c, &d);
+  if (!strcmp(cmd, "PING")) Serial.println("PONG");
+  else if (!strcmp(cmd, "INFO")) cmd_info();
+  else if (!strcmp(cmd, "BENCH")) cmd_bench(a, b, c, d);
+  else if (!strcmp(cmd, "RUN")) cmd_run(a, b, c);
+  else if (rsa_command(l)) {}
+  else Serial.printf("ERR unknown '%s'\n", l.c_str());
+}

@@ -1,0 +1,9 @@
+# build output and caches
+.pio/
+.cache/
+__pycache__/
+*.pyc
+.DS_Store
+# scratch: anything staged for removal, local run logs
+delete/
+logs/

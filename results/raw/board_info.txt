@@ -1,0 +1,11 @@
+CHIP model=ESP32-D0WD-V3 rev=3 cores=2 cpu_mhz=240 flash_kb=4096 heap_free=317232 heap_largest=110580 sdk=v4.4.7-dirty
+MODEL 0 key=dnn_l ops=4 arena=928 params=599064 macs=599064 in=490 s_in=0.0514734238
+MODEL 1 key=tc8 ops=14 arena=5656 params=64512 macs=1563264 in=4040 s_in=0.0511188991
+MODEL 2 key=tc14_15 ops=23 arena=6464 params=301392 macs=6852528 in=4040 s_in=0.0503116027
+MODEL 3 key=s ops=10 arena=16492 params=22016 macs=2656768 in=490 s_in=0.0484455787
+MODEL 4 key=m ops=10 arena=43492 params=133472 macs=16428064 in=490 s_in=0.0492648147
+MODEL 5 key=l ops=12 arena=69492 params=407652 macs=50545812 in=490 s_in=0.0514734238
+MODEL 6 key=res8n ops=14 arena=22568 params=19893 macs=7002678 in=4040 s_in=0.0514532402
+MODEL 7 key=res8 ops=14 arena=47924 params=110295 macs=37118790 in=4040 s_in=0.0509331897
+MODEL 8 key=res26n ops=50 arena=61040 params=78375 macs=78660228 in=4040 s_in=0.0514532402
+MODEL 9 key=res15p ops=27 arena=47924 params=237870 macs=78580665 in=4040 s_in=0.0464803837
