@@ -6,7 +6,7 @@ Outputs (all deterministic, seed 0):
   inputs/manifest.csv            every one of the 4890 clips: class, speaker, loudness / brightness / activity stats,
                                  role (calib | eval) and whether it is in the diverse on-board subset
   inputs/board_subset/<class>/*.wav   the diverse subset that is streamed to the ESP32 (N_PER_CLASS per class)
-  inputs/features_board_{hello,tang}.npz   its normalised fp32 MFCC features (model input before int8 quantisation)
+  inputs/features_board_{hello,tang}.npz   its normalized fp32 MFCC features (model input before int8 quantization)
   .cache/feats_{hello,tang}.npy, .cache/waves.npy   full-set caches (not committed)
 
 Roles: 'calib' (100 clips/class) is only used to choose int8 activation scales; 'eval' (the rest) is used for every

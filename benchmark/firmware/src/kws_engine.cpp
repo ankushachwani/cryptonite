@@ -4,7 +4,7 @@
 #include "kws_engine.h"
 #include "rsa_bench.h"
 
-// ---- embedded model blobs (PlatformIO board_build.embed_files; symbol = _binary_models_<key>_bin_start) -------
+// ---- model blobs embedded by PlatformIO (board_build.embed_files) ------------------------------------------------
 #define EMB(k) extern const uint8_t _binary_models_##k##_bin_start[] asm("_binary_models_" #k "_bin_start"); extern const uint8_t _binary_models_##k##_bin_end[] asm("_binary_models_" #k "_bin_end");
 EMB(dnn_l) EMB(tc8) EMB(tc14_15) EMB(s) EMB(m) EMB(l) EMB(res8n) EMB(res8) EMB(res26n) EMB(res15p)
 static const struct { const char* key; const uint8_t* p; const uint8_t* e; } MODELS[] = {
@@ -17,7 +17,6 @@ int32_t kws_acc[32];
 float   kws_logits[32];
 
 int kws_model_count() { return sizeof(MODELS) / sizeof(MODELS[0]); }
-int kws_find(const char* key) { for (int i = 0; i < kws_model_count(); i++) if (!strcmp(MODELS[i].key, key)) return i; return -1; }
 bool kws_model_get(int idx, Model* m) {
   if (idx < 0 || idx >= kws_model_count()) return false;
   const uint8_t* b = MODELS[idx].p; const Hdr* h = (const Hdr*)b;
@@ -25,7 +24,7 @@ bool kws_model_get(int idx, Model* m) {
   m->base = b; m->h = h; m->ops = (const OpRec*)(b + h->ops_off); m->ten = (const TenRec*)(b + h->ten_off);
   m->data = b + h->data_off; m->key = MODELS[idx].key; m->idx = idx; m->in_ram = false; return true;
 }
-// Copy the weight/bias section into DRAM (default: weights stream from flash through the 32 KB cache). Returns false if it does not fit.
+// Copies weights and biases into DRAM. By default they stream from flash through the 32 KB cache. Returns false if they don't fit.
 static void* g_ram_copy = nullptr;
 bool kws_model_to_ram(Model* m) {
   size_t n = MODELS[m->idx].e - (MODELS[m->idx].p + m->h->data_off);
@@ -68,14 +67,14 @@ static inline int32_t conv_elem_naive(const OpRec& o, const Params& p, const uin
 }
 template <bool IS>
 static void conv_naive(const OpRec& o, const Params& p, const uint8_t* in, uint8_t* out) {
-  const bool dw = o.flags & 1; const int lo = o.out_signed ? -127 : 0, hi = o.out_signed ? 127 : 255;
+  const bool dw = o.flags & 1; const int lo = kws_out_lo(o), hi = kws_out_hi(o);
   if (o.pool_h * o.pool_w > 1) {
     const int PH = o.oh / o.pool_h, PW = o.ow / o.pool_w, n = o.pool_h * o.pool_w;
     for (int py = 0; py < PH; py++) for (int px = 0; px < PW; px++) for (int oc = 0; oc < o.cout; oc++) {
       int32_t s = 0;
       for (int i = 0; i < o.pool_h; i++) for (int j = 0; j < o.pool_w; j++) {
         int32_t acc = conv_elem_naive<IS>(o, p, in, py * o.pool_h + i, px * o.pool_w + j, oc, dw);
-        s += rq(acc, p.M[oc], p.SH[oc], o.relu, 0, 0, 255);
+        s += rq(acc, p.M[oc], p.SH[oc], o.relu, 0, 0, hi);
       }
       out[(py * PW + px) * o.cout + oc] = (uint8_t)((s + n / 2) / n);
     }
@@ -99,7 +98,7 @@ __attribute__((noinline)) static void dot4(const uint8_t* x, const int8_t* w0, c
   for (; i < n; i++) { int32_t xa = ld<IS>(x + i); s0 += xa * w0[i]; s1 += xa * w1[i]; s2 += xa * w2[i]; s3 += xa * w3[i]; }
   a[0] += s0; a[1] += s1; a[2] += s2; a[3] += s3;
 }
-// two output channels per pass, 4-way unrolled: small enough working set to stay in the 16 windowed registers (no spills)
+// two output channels per pass, unrolled 4x. Small enough to stay in the 16 windowed registers, so no spills
 template <bool IS>
 __attribute__((noinline, section(".iram1"))) static void dot2(const uint8_t* x, const int8_t* w0, const int8_t* w1, int n, int32_t* a) {
   int32_t s0 = 0, s1 = 0; const uint8_t* xe = x + (n & ~3);
@@ -143,8 +142,8 @@ static inline void conv_pos_acc(const OpRec& o, const Params& p, const uint8_t* 
   }
 }
 template <bool IS>
-static void conv_opt(const OpRec& o, const Params& p, const uint8_t* in, uint8_t* out) {
-  const int lo = o.out_signed ? -127 : 0, hi = o.out_signed ? 127 : 255;
+static void conv_opt(const OpRec& o, const Params& p, const uint8_t* in, uint8_t* out, int ostr) {
+  const int lo = kws_out_lo(o), hi = kws_out_hi(o);
   int32_t acc[320];
   if (o.flags & 1) {                                   // depthwise: weights [kh][kw][c], channel-contiguous inner loop
     for (int oh = 0; oh < o.oh; oh++) for (int ow = 0; ow < o.ow; ow++) {
@@ -157,7 +156,7 @@ static void conv_opt(const OpRec& o, const Params& p, const uint8_t* in, uint8_t
           for (int c = 0; c < o.cout; c++) acc[c] += ld<IS>(x + c) * w[c];
         }
       }
-      uint8_t* q = out + (oh * o.ow + ow) * o.cout;
+      uint8_t* q = out + (oh * o.ow + ow) * ostr;
       for (int c = 0; c < o.cout; c++) q[c] = (uint8_t)rq(acc[c], p.M[c], p.SH[c], o.relu, p.BO ? p.BO[c] : 0, lo, hi);
     }
     return;
@@ -168,16 +167,16 @@ static void conv_opt(const OpRec& o, const Params& p, const uint8_t* in, uint8_t
       for (int c = 0; c < o.cout; c++) sum[c] = 0;
       for (int i = 0; i < o.pool_h; i++) for (int j = 0; j < o.pool_w; j++) {
         conv_pos_acc<IS>(o, p, in, py * o.pool_h + i, px * o.pool_w + j, acc);
-        for (int c = 0; c < o.cout; c++) sum[c] += rq(acc[c], p.M[c], p.SH[c], o.relu, 0, 0, 255);
+        for (int c = 0; c < o.cout; c++) sum[c] += rq(acc[c], p.M[c], p.SH[c], o.relu, 0, 0, hi);
       }
-      uint8_t* q = out + (py * PW + px) * o.cout;
+      uint8_t* q = out + (py * PW + px) * ostr;
       for (int c = 0; c < o.cout; c++) q[c] = (uint8_t)((sum[c] + n / 2) / n);
     }
     return;
   }
   for (int oh = 0; oh < o.oh; oh++) for (int ow = 0; ow < o.ow; ow++) {
     conv_pos_acc<IS>(o, p, in, oh, ow, acc);
-    uint8_t* q = out + (oh * o.ow + ow) * o.cout;
+    uint8_t* q = out + (oh * o.ow + ow) * ostr;
     for (int c = 0; c < o.cout; c++) q[c] = (uint8_t)rq(acc[c], p.M[c], p.SH[c], o.relu, p.BO ? p.BO[c] : 0, lo, hi);
   }
 }
@@ -185,7 +184,7 @@ static void conv_opt(const OpRec& o, const Params& p, const uint8_t* in, uint8_t
 // ---- FC (hidden) ---------------------------------------------------------------------------------------------------
 template <bool IS>
 static void fc_run(const OpRec& o, const Params& p, const uint8_t* in, uint8_t* out, int kernel) {
-  const int lo = o.out_signed ? -127 : 0, hi = o.out_signed ? 127 : 255, K = o.cin;
+  const int lo = kws_out_lo(o), hi = kws_out_hi(o), K = o.cin;
   if (kernel == K_NAIVE) {
     for (int j = 0; j < o.cout; j++) {
       int32_t acc = p.B[j]; for (int i = 0; i < K; i++) acc += ld<IS>(in + i) * p.W[(size_t)j * K + i];
@@ -204,7 +203,7 @@ static void fc_run(const OpRec& o, const Params& p, const uint8_t* in, uint8_t* 
 
 // ---- ADD / AFFINE / GAP+FC ---------------------------------------------------------------------------------------------
 static void add_run(const OpRec& o, const uint8_t* a, const uint8_t* b, uint8_t* out, int n) {
-  const int lo = o.out_signed ? -127 : 0, hi = o.out_signed ? 127 : 255; const int64_t rnd = 1LL << (o.ash - 1);
+  const int lo = kws_out_lo(o), hi = kws_out_hi(o); const int64_t rnd = 1LL << (o.ash - 1);
   for (int i = 0; i < n; i++) {
     int32_t va = o.in_signed ? (int8_t)a[i] : a[i], vb = o.in_signed_b ? (int8_t)b[i] : b[i];
     int64_t v = ((int64_t)va * o.ma + (int64_t)vb * o.mb + rnd) >> o.ash;
@@ -217,7 +216,7 @@ static void affine_run(const Model& m, const OpRec& o, const uint8_t* in, uint8_
   const int C = o.cout;
   for (int i = 0; i < n; i += C) for (int c = 0; c < C; c++) {
     int32_t v = o.in_signed ? (int8_t)in[i + c] : in[i + c];
-    out[i + c] = (uint8_t)rq(v, M[c], SH[c], false, BO[c], -127, 127);
+    out[i + c] = (uint8_t)rq(v, M[c], SH[c], false, BO[c], kws_out_lo(o), kws_out_hi(o));
   }
 }
 static int gapfc_run(const Model& m, const OpRec& o, const uint8_t* in) {
@@ -238,8 +237,16 @@ static int gapfc_run(const Model& m, const OpRec& o, const uint8_t* in) {
 void kws_run_conv_fc(const OpRec& o, const Params& p, const uint8_t* a, uint8_t* out, int kernel) {
   if (o.type == OP_CONV) {
     if (kernel == K_NAIVE) { if (o.in_signed) conv_naive<true>(o, p, a, out); else conv_naive<false>(o, p, a, out); }
-    else                   { if (o.in_signed) conv_opt<true>(o, p, a, out);   else conv_opt<false>(o, p, a, out); }
+    else                   { if (o.in_signed) conv_opt<true>(o, p, a, out, o.cout);   else conv_opt<false>(o, p, a, out, o.cout); }
   } else { if (o.in_signed) fc_run<true>(o, p, a, out, kernel); else fc_run<false>(o, p, a, out, kernel); }
+}
+
+void kws_run_conv_fc_range(const OpRec& o0, const Params& p, const uint8_t* in, uint8_t* out, int c0, int c1) {
+  OpRec o = o0; o.cout = c1 - c0; Params q = p;
+  const size_t K = o0.type == OP_FC ? (size_t)o0.cin : (size_t)o0.kh * o0.kw * o0.cin;
+  q.W = p.W + c0 * K; q.B = p.B + c0; q.M = p.M + c0; q.SH = p.SH + c0; q.BO = p.BO ? p.BO + c0 : nullptr;
+  if (o0.type == OP_CONV) { if (o.in_signed) conv_opt<true>(o, q, in, out + c0, o0.cout); else conv_opt<false>(o, q, in, out + c0, o0.cout); }
+  else { if (o.in_signed) fc_run<true>(o, q, in, out + c0, K_OPT); else fc_run<false>(o, q, in, out + c0, K_OPT); }
 }
 
 // ---- driver ---------------------------------------------------------------------------------------------------------------
@@ -249,7 +256,8 @@ void kws_run_op(const Model& m, const OpRec& o, uint8_t* arena, int kernel) {
   switch (o.type) {
     case OP_CONV: case OP_FC:
       if (kernel == K_RSA && rsa_layer(m, (int)(&o - m.ops), a, out)) break;
-      kws_run_conv_fc(o, p, a, out, kernel == K_RSA ? K_OPT : kernel); break;
+      if ((kernel == K_HYB || kernel == K_CPU2) && rsa_hybrid_layer(m, (int)(&o - m.ops), a, out, kernel)) break;
+      kws_run_conv_fc(o, p, a, out, kernel >= K_RSA ? K_OPT : kernel); break;
     case OP_ADD: add_run(o, a, arena + m.ten[o.b].off, out, m.ten[o.out].n); break;
     case OP_AFFINE: affine_run(m, o, a, out, m.ten[o.out].n); break;
     case OP_GAPFC: g_pred = gapfc_run(m, o, a); break;

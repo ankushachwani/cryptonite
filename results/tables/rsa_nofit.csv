@@ -1,4 +1,0 @@
-model,op,ab,wb,k,macs,reason
-s,0,8,8,40.0,320000.0,kernel_span_exceeds_operand
-m,0,8,8,40.0,860000.0,kernel_span_exceeds_operand
-l,0,8,8,40.0,1380000.0,kernel_span_exceeds_operand

@@ -1,0 +1,46 @@
+{
+ "key": "dnn_l",
+ "label": "DNN-L",
+ "family": "FC",
+ "frontend": "hello",
+ "n_eval": 3690,
+ "s_in": 0.0514734255047295,
+ "fp32_acc": 0.8601626016260162,
+ "int8_acc": 0.8612466124661247,
+ "int8_vs_fp32_agree": 0.9953929539295393,
+ "arena_bytes": 928,
+ "blob_bytes": 611652,
+ "macs": 599064,
+ "weights": 599064,
+ "n_ops": 4,
+ "ops": [
+  {
+   "i": 0,
+   "type": "fc",
+   "tag": "fc0",
+   "macs": 213640,
+   "k": 490
+  },
+  {
+   "i": 1,
+   "type": "fc",
+   "tag": "fc1",
+   "macs": 190096,
+   "k": 436
+  },
+  {
+   "i": 2,
+   "type": "fc",
+   "tag": "fc2",
+   "macs": 190096,
+   "k": 436
+  },
+  {
+   "i": 3,
+   "type": "gapfc",
+   "tag": "logits",
+   "macs": 5232,
+   "k": 436
+  }
+ ]
+}

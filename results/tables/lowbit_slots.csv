@@ -1,0 +1,9 @@
+variant,slot_bytes,layers,multiplies
+int8,1,0,0.0
+int8,2,20,520755.0
+int8,3,84,612280.0
+int8,4,0,0.0
+w4a8,1,0,0.0
+w4a8,2,108,898712.0
+w4a8,3,0,0.0
+w4a8,4,0,0.0

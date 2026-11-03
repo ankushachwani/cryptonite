@@ -1,7 +1,6 @@
-"""RSA/MPI-accelerator optimisation study: tables and figures from board measurements.
+"""Tables and figures for the optimizations, from the board runs.
     PYTHONPATH=.cache/pylib python3 benchmark/analysis/plot_rsa_opt.py
-Inputs : results/raw/rsa_opt_latency.csv, rsa_opt_layers.csv, rsa_opt_check.csv (run_rsa_opt.py), cpu_latency.csv (optimised CPU baseline)
-Outputs: results/figures/rsa_opt_{gains,models,breakdown}.png|pdf   results/tables/rsa_opt_*.csv|md
+Writes results/figures/rsa_opt_{gains,models,breakdown}.png|pdf and results/tables/rsa_opt_*.csv|md, hybrid_models.csv|md
 """
 import os
 import numpy as np, pandas as pd
@@ -19,11 +18,9 @@ plt.rcParams.update({'font.size': 9, 'axes.edgecolor': '#c3c2b7', 'axes.labelcol
                      'axes.titlesize': 10, 'axes.titleweight': 'bold', 'axes.titlelocation': 'left'})
 os.makedirs(FIG, exist_ok=True); os.makedirs(TAB, exist_ok=True)
 
-# switch bits: 1 direct limb I/O, 2 pre-built weights, 4 no bias add, 8 direct register driver, 16 overlap (CPU work during the multiply)
-NAME = {0: 'baseline (mbedtls API, per-call I/O)', 1: '+ direct limb I/O', 2: '+ pre-built weights', 4: '+ no bias add', 7: 'I/O + pre-built + no bias',
-        8: '+ direct register driver', 10: 'driver + pre-built', 24: 'driver + overlap', 26: 'driver + overlap + pre-built', 31: 'all switches'}
-SHORT = {0: 'baseline', 1: '+limb\nI/O', 2: '+pre-built\nweights', 4: '+no\nbias add', 7: 'I/O+pre-built\n+no bias', 8: '+direct\ndriver', 10: 'driver\n+pre-built', 24: 'driver\n+overlap',
-         26: 'driver+overlap\n+pre-built', 31: 'all\nswitches'}
+# RSA_OPT masks: 1 direct limb I/O, 8 direct register driver, 16 overlap
+NAME = {0: 'starting point (mbedtls API)', 1: '+ direct limb I/O', 8: '+ direct register driver', 24: '+ overlap'}
+SHORT = {0: 'start', 1: 'limb I/O', 8: 'direct driver', 24: 'overlap'}
 def style(a, grid='y'):
     a.set_facecolor(SURF); a.spines[['top', 'right']].set_visible(False)
     if grid: getattr(a, grid + 'axis').grid(True, color=GRID, lw=0.8); a.set_axisbelow(True)
@@ -61,25 +58,24 @@ pm['speedup_vs_baseline'] = pm['ms_mask0'] / pm['ms_mask%d' % best]; pm['vs_cpu_
 pm.to_csv(os.path.join(TAB, 'rsa_opt_models.csv'), index=False); md(pm.drop(columns=['model']), os.path.join(TAB, 'rsa_opt_models.md'))
 lat.sort_values(['model', 'mask']).to_csv(os.path.join(TAB, 'rsa_opt_latency.csv'), index=False)
 
-# ---- figure 1: each switch, then combined ----
-fig, a = plt.subplots(figsize=(10.5, 4.4), facecolor=SURF); style(a)
-vals = [summ[summ['mask'] == m].speedup_vs_baseline.iloc[0] for m in full]
-cols = [BASE_C if m == 0 else (RSA_C if m == best else ('#2a78d6' if m in (1, 2, 4, 8) else '#a9c4ea')) for m in full]
-a.bar(range(len(full)), vals, color=cols, width=0.7)
-for i, v in enumerate(vals): a.text(i, v + 0.05, '%.2fx' % v, ha='center', fontsize=8)
-a.axhline(1.0, color=INK, lw=1, ls='--'); a.set_xticks(range(len(full))); a.set_xticklabels([SHORT[m] for m in full], fontsize=7.5)
-a.set_ylabel('speed vs unoptimised RSA path'); a.set_title('RSA/MPI path: each optimisation alone, then combined (all ten models)')
-fig.text(0.01, 0.01, 'End-to-end inference with real int8 weights; total inference time summed over the ten models; every run bit-exact vs the numpy simulation.', fontsize=6.5, color=INK2, va='bottom')
-fig.tight_layout(rect=(0, 0.04, 1, 1)); save(fig, 'rsa_opt_gains')
+# ---- figure 1: total time after each step ----
+w4 = pd.read_csv(os.path.join(RAW, 'rsa_opt_w4a8_latency.csv')); w4_s = w4[w4['mask'] == 24].drop_duplicates('model', keep='last').mean_us.sum() / 1e6
+vals = [summ[summ['mask'] == m].total_s.iloc[0] for m in full] + [w4_s]; labs = [SHORT[m] for m in full] + ['4-bit weights']
+fig, a = plt.subplots(figsize=(7.5, 4.0), facecolor=SURF); style(a)
+a.bar(range(len(vals)), vals, color=RSA_C, width=0.6)
+for i, v in enumerate(vals): a.text(i, v + 2.5, '%.0f s' % v, ha='center', fontsize=9)
+cpu_s = cpu.loc[ORDER].sum() / 1e6; a.axhline(cpu_s, color=CPU_C, lw=2); a.set_xlim(-0.6, len(vals) + 0.75); a.text(len(vals) + 0.72, cpu_s + 2.5, 'optimized CPU,\n1 core: %.1f s' % cpu_s, ha='right', fontsize=8, color=INK2)
+a.set_xticks(range(len(vals))); a.set_xticklabels(labs); a.set_ylabel('inference time, all ten models (s)')
+a.set_title('RSA path after each optimization'); fig.tight_layout(); save(fig, 'rsa_opt_gains')
 
 # ---- figure 2: per model, log scale ----
 fig, a = plt.subplots(figsize=(10.5, 4.8), facecolor=SURF); style(a); x = np.arange(len(ORDER)); w = 0.2
-series = [('cpu_opt_ms', 'optimised CPU', CPU_C), ('ms_mask0', 'RSA, unoptimised', BASE_C), ('ms_mask8', 'RSA + direct register driver', '#f2a07a'), ('ms_mask%d' % best, 'RSA, all optimisations', RSA_C)]
+series = [('cpu_opt_ms', 'optimized CPU', CPU_C), ('ms_mask0', 'RSA, start', BASE_C), ('ms_mask8', 'RSA + direct register driver', '#f2a07a'), ('ms_mask%d' % best, 'RSA, driver + overlap', RSA_C)]
 for i, (c, lab, col) in enumerate([s for s in series if s[0] in pm.columns]):
     a.bar(x + (i - 1.5) * w, pm[c], w, color=col, label=lab)
 a.set_yscale('log'); a.set_xticks(x); a.set_xticklabels([NAMES[k] for k in ORDER], rotation=25, ha='right', fontsize=8); a.set_ylabel('inference latency (ms, log scale)'); a.legend(frameon=False, fontsize=8, ncol=2)
 for i, r in pm.iterrows(): a.text(i + 1.5 * w, r['ms_mask%d' % best] * 1.08, '%.2fx' % r.vs_cpu_opt, ha='center', fontsize=6.5, color=INK2)
-a.set_title('Latency per model (label: speed of the fully optimised RSA path vs optimised CPU)')
+a.set_title('Latency per model (label: speed of RSA with driver + overlap vs optimized CPU)')
 fig.tight_layout(); save(fig, 'rsa_opt_models')
 
 # ---- figure 3: where the time goes (CPU-busy stages + multiply path; overlapped runs show the wall time) ----
@@ -96,7 +92,14 @@ for k, mo in enumerate(models):
         for c, nm, col in parts:
             v = g[c].sum() / base[mo]; a.barh(y, v, left=left, color=col, height=0.8, label=nm if (k == 0 and j == 0) else None); left += v
         a.text(left + 0.01, y, 'wall %.2f' % tot, va='center', fontsize=7)
-a.set_yticks(ys); a.set_yticklabels(labs, fontsize=7); a.set_xlabel('stage time relative to the unoptimised path of the same model'); a.set_xlim(0, 1.25)
+a.set_yticks(ys); a.set_yticklabels(labs, fontsize=7); a.set_xlabel('stage time relative to the starting path of the same model'); a.set_xlim(0, 1.25)
 a.legend(frameon=False, fontsize=7, loc='upper center', bbox_to_anchor=(0.5, -0.13), ncol=3)
 a.set_title('Where the time goes (with overlap the stages run concurrently, so their sum exceeds the wall time)')
 fig.tight_layout(rect=(0, 0.03, 1, 1)); save(fig, 'rsa_opt_breakdown')
+
+# ---- two cores: last re-balancing round per model ----
+hy = pd.read_csv(os.path.join(RAW, 'hybrid_latency.csv')); last = hy[hy.kernel == 'hyb']['round'].max()
+def hms(k, kern, rd=0): return hy[(hy.model == k) & (hy.kernel == kern) & (hy['round'] == rd)].mean_us.iloc[0] / 1e3
+hm = pd.DataFrame([dict(model=NAMES[k], cpu_1core_ms=hms(k, 'cpu1'), cpu_2core_ms=hms(k, 'cpu2'), hybrid_ms=hms(k, 'hyb', last)) for k in ORDER])
+hm['vs_1core'] = hm.cpu_1core_ms / hm.hybrid_ms; hm['vs_2core'] = hm.cpu_2core_ms / hm.hybrid_ms
+hm.to_csv(os.path.join(TAB, 'hybrid_models.csv'), index=False); md(hm, os.path.join(TAB, 'hybrid_models.md'))

@@ -1,8 +1,10 @@
-// Benchmark firmware: line-based serial protocol driven by benchmark/host/*.py.
-//   PING | INFO | BENCH <model> <kernel> <reps> (+1 input frame) | RUN <model> <kernel> <n> (+n input frames)
-//   kernel: 0 naive CPU, 1 optimised CPU, 2 RSA (packable conv/fc on the MPI accelerator; planned before READY; switches via RSA_OPT)
-//   RSA_CHAR | RSA_LAYERS <model> | RSA_OVERLAP | RSA_OPT <mask> ...   (see rsa_bench.cpp)
-// Input frame: 0xA5 0x5A, n_in int8 bytes, CRC16-CCITT (big endian). Device answers one text line per frame.
+// Benchmark firmware. benchmark/host/*.py drives it with one text command per line over serial:
+//   PING | INFO
+//   BENCH <model> <kernel> <reps> <ram>  (then 1 input frame)    timed inference, per-op times
+//   RUN <model> <kernel> <n>             (then n input frames)   one result line per clip, used for the bit-exact check
+//   RSA_OPT | RSA_HW | SPLIT | SPLIT_RESET                       see rsa_bench.cpp
+// kernel: 0 naive CPU, 1 optimized CPU, 2 RSA, 3 accelerator + CPU on two cores, 4 CPU on two cores
+// Input frame: 0xA5 0x5A, n_in int8 bytes, CRC16-CCITT (big endian).
 #include <Arduino.h>
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -59,6 +61,7 @@ static void cmd_bench(int mi, int kernel, int reps, int ram) {
   if (ram && !kws_model_to_ram(&m)) { Serial.println("ERR weights do not fit in RAM"); return; }
   if (!alloc_arena(m)) return;
   if (kernel == K_RSA) Serial.printf("PLAN ms=%.1f\n", rsa_prepare(m));
+  if (kernel == K_HYB || kernel == K_CPU2) { rsa_hyb_prepare(m, kernel); Serial.println("PLAN ms=0"); }
   Serial.printf("READY %u\n", m.h->in_n);
   static int8_t in[5000];
   if (!readFrame((uint8_t*)in, m.h->in_n)) { Serial.println("ERR frame"); free_arena(); return; }
@@ -78,6 +81,7 @@ static void cmd_bench(int mi, int kernel, int reps, int ram) {
   for (uint32_t i = 0; i < m.h->n_ops; i++) {
     const OpRec& o = m.ops[i]; char rx[200] = "";
     if (kernel == K_RSA && (o.type == OP_CONV || o.type == OP_FC)) rsa_op_fields(i, reps, rx, sizeof rx);
+    if ((kernel == K_HYB || kernel == K_CPU2) && (o.type == OP_CONV || o.type == OP_FC)) rsa_hyb_fields(i, reps, rx, sizeof rx);
     Serial.printf("OP %u type=%s dw=%d k=%u macs=%u in=%dx%dx%d out=%dx%dx%d kh=%d kw=%d stride=%d us=%.1f%s\n", i, OPN[o.type], o.flags & 1, o.k, o.macs, o.ih, o.iw, o.cin,
                   o.oh, o.ow, o.cout, o.kh, o.kw, o.sh, opc[i] / mhz / reps, rx);
   }
@@ -88,6 +92,7 @@ static void cmd_run(int mi, int kernel, int n) {
   Model m; if (!kws_model_get(mi, &m)) { Serial.println("ERR model"); return; }
   if (!alloc_arena(m)) return;
   if (kernel == K_RSA) Serial.printf("PLAN ms=%.1f\n", rsa_prepare(m));
+  if (kernel == K_HYB || kernel == K_CPU2) { rsa_hyb_prepare(m, kernel); Serial.println("PLAN ms=0"); }
   Serial.printf("READY %u\n", m.h->in_n);
   static int8_t in[5000];
   for (int i = 0; i < n; i++) {

@@ -1,13 +1,12 @@
-"""End-to-end RSA inference with the optimisations switched on one at a time and together (firmware kernel 2 + RSA_OPT).
-Run ON THE PI (where the ESP32 is attached), from the repo root:
+"""Runs the RSA path with each optimization switched on, on all ten models (firmware kernel 2 + RSA_OPT). Run on the Pi from the repo root:
 
-    python3 benchmark/host/run_rsa_opt.py                         # all models, the default switch combinations
+    python3 benchmark/host/run_rsa_opt.py                                 # int8 models, masks 0,1,8,24
     python3 benchmark/host/run_rsa_opt.py --models s,tc8 --masks 0,24 --resume
+    python3 benchmark/host/run_rsa_opt.py --variant w4a8 --masks 24       # after use_variant.sh w4a8 and a reflash
 
-RSA_OPT mask bits:  1 direct limb I/O (no read/write_binary, no sub_mpi)   2 pre-built weight operands   4 no bias add on the 2048-bit product
-                    8 direct register driver (no mbedtls call; implies 1 and 4)   16 overlap: CPU unpacks / packs while the accelerator multiplies (needs 8)
-Per (mask, model): latency of a timed inference (after a warm-up) with the per-stage breakdown, and one clip run checked against the numpy simulation.
-Writes results/raw/rsa_opt_latency.csv, rsa_opt_layers.csv, rsa_opt_check.csv
+RSA_OPT mask:  0 starting point (everything through mbedtls)    1 direct limb I/O    8 direct register driver    24 driver + overlap
+For each (mask, model) it times one inference after a warm-up, saves the per-stage breakdown, and checks one clip against the numpy simulation.
+Writes results/raw/rsa_opt_latency.csv, rsa_opt_layers.csv, rsa_opt_check.csv (rsa_opt_<variant>_*.csv with --variant)
 """
 import argparse, csv, json, os, sys, time
 import numpy as np
@@ -18,12 +17,14 @@ from board import Board, kv
 ORDER = ['dnn_l', 'tc8', 'tc14_15', 's', 'm', 'l', 'res8n', 'res8', 'res26n', 'res15p']
 FE = {'dnn_l': 'hello', 's': 'hello', 'm': 'hello', 'l': 'hello'}      # everything else: tang
 p = argparse.ArgumentParser()
-p.add_argument('--models', default='all'); p.add_argument('--masks', default='0,1,2,4,7,8,10,24,26,31')
+p.add_argument('--models', default='all'); p.add_argument('--masks', default='0,1,8,24')
+p.add_argument('--variant', default='', help='model set under benchmark/export/variants/ (int8, w4a8), flash it with use_variant.sh first. Results get a _<variant> suffix')
 p.add_argument('--reps', type=int, default=1); p.add_argument('--clips', type=int, default=1); p.add_argument('--resume', action='store_true')
 args = p.parse_args()
 names = ORDER if args.models == 'all' else args.models.split(',')
 RAW = os.path.join(ROOT, 'results', 'raw'); os.makedirs(RAW, exist_ok=True)
-ART = os.path.join(ROOT, 'benchmark', 'export', 'artifacts'); INP = os.path.join(ROOT, 'inputs')
+ART = os.path.join(ROOT, 'benchmark', 'export', 'variants', args.variant) if args.variant else os.path.join(ROOT, 'benchmark', 'export', 'artifacts'); INP = os.path.join(ROOT, 'inputs')
+SUF = '_' + args.variant if args.variant else ''
 feats = {k: np.load(os.path.join(INP, f'features_board_{k}.npz')) for k in ('hello', 'tang')}
 
 def quant_input(key, i):
@@ -48,7 +49,7 @@ def until_ready(bd):
         if ln.startswith('PLAN'): plan_ms = kv(ln)['ms']
         if ln.startswith('READY'): return plan_ms
 
-LAT, LAY, CHK = [os.path.join(RAW, f'rsa_opt_{n}.csv') for n in ('latency', 'layers', 'check')]
+LAT, LAY, CHK = [os.path.join(RAW, f'rsa_opt{SUF}_{n}.csv') for n in ('latency', 'layers', 'check')]
 done = set()
 if args.resume and os.path.exists(LAT):
     for r in csv.DictReader(open(LAT)): done.add((r['model'], int(r['mask'])))
@@ -76,11 +77,11 @@ for mask in [int(m) for m in args.masks.split(',')]:
         tot = {f: sum(o.get(f, 0) for o in rl) for f in ('xpack_us', 'wbuild_us', 'mul_us', 'unpack_us', 'epi_us', 'nmul')}
         base = cpu_opt.get(key)
         append(LAT, [dict(model=key, mask=mask, reps=b['reps'], macs=b['macs'], mean_us=b['mean_us'], std_us=b['std_us'], plan_ms=plan_ms, layers_rsa=len(rl),
-                          layers_prepacked=sum(1 for o in rl if o.get('prepacked') == 1), cpu_opt_us=base or '', speedup_vs_cpu_opt=(base / b['mean_us']) if base else '',
+                          cpu_opt_us=base or '', speedup_vs_cpu_opt=(base / b['mean_us']) if base else '',
                           xpack_us=tot['xpack_us'], wbuild_us=tot['wbuild_us'], mul_us=tot['mul_us'], unpack_us=tot['unpack_us'], epi_us=tot['epi_us'], nmul=tot['nmul'],
                           cpu_side_us=sum(o['us'] for o in lay if o.get('rsa') != 1))])
         append(LAY, lay)
-        # correctness: clip(s) against the numpy simulation (accumulators + prediction)
+        # check clip(s) against the numpy simulation
         sim = np.load(os.path.join(ART, key + '_sim.npz')); ids = feats['hello']['id']
         bd.send(f'RUN {idx[key]} 2 {args.clips}'); until_ready(bd); rows = []
         for i in range(args.clips):
@@ -92,6 +93,6 @@ for mask in [int(m) for m in args.masks.split(',')]:
             t = ln.split(); acc = np.array([int(v) for v in t[4:]], np.int32)
             rows.append(dict(model=key, mask=mask, clip=int(ids[i]), board_pred=int(t[2]), sim_pred=int(sim['pred'][ids[i]]), bit_exact=int(np.array_equal(acc, sim['acc'][ids[i]]))))
         bd.lines_until('END', 30); append(CHK, rows)
-        print('%-8s mask %d  %10.1f ms  (%.2fx CPU opt)  mul %.0f wbuild %.0f xpack %.0f unpack %.0f ms  prepacked %d/%d  bit-exact %d/%d  [%.0fs]' % (
+        print('%-8s mask %d  %10.1f ms  (%.2fx CPU opt)  mul %.0f wbuild %.0f xpack %.0f unpack %.0f ms  bit-exact %d/%d  [%.0fs]' % (
             key, mask, b['mean_us'] / 1e3, (base / b['mean_us']) if base else 0, tot['mul_us'] / 1e3, tot['wbuild_us'] / 1e3, tot['xpack_us'] / 1e3, tot['unpack_us'] / 1e3,
-            sum(1 for o in rl if o.get('prepacked') == 1), len(rl), sum(r['bit_exact'] for r in rows), len(rows), time.time() - t0), flush=True)
+            sum(r['bit_exact'] for r in rows), len(rows), time.time() - t0), flush=True)

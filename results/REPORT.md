@@ -1,215 +1,123 @@
-# Cryptonite on-board benchmark report
+# Running neural nets on the ESP32 RSA accelerator: results
 
-## 1. Per-model results (ESP32-D0WD-V3 @ 240 MHz, int8, single inference)
+I run keyword-spotting networks on the ESP32's RSA/MPI big-integer multiplier by packing many small multiplies into one huge multiply. This report covers the five optimizations I kept and what each one gained.
 
-Latency = end-to-end `kws_infer` (all ops) from the cycle counter; `opt` = optimised portable-C kernels, `naive` = straightforward loops,
-`dram` = weights copied from flash to DRAM (only models whose weights fit). Accuracy = 12-class, official Speech Commands v0.02 test clips never used in training.
+All times are from the real board (ESP32-D0WD-V3 at 240 MHz), one inference per model per run. "All ten models" means the inference times added up. Raw data is in `results/raw/`.
 
-| model | family | params_K | MMACs | flash_blob_KB | act_RAM_KB | fp32_acc | int8_acc | naive_ms | opt_ms | opt_dram_ms | opt_vs_naive_x | ns_per_MAC_opt | inf_per_s_opt | opt_std_us |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| DNN-L | FC | 599.06 | 0.60 | 611.65 | 0.93 | 86.02 | 86.12 | 64.10 | 59.57 |  | 1.08 | 99.44 | 16.79 | 7.59 |
-| TC-ResNet8 | 1-D conv | 64.51 | 1.56 | 69.72 | 5.66 | 95.09 | 95.18 | 83.10 | 59.25 | 48.70 | 1.40 | 37.90 | 16.88 | 13.70 |
-| TC-ResNet14-1.5 | 1-D conv | 301.39 | 6.85 | 312.18 | 6.46 | 95.53 | 95.56 | 376.40 | 300.43 |  | 1.25 | 43.84 | 3.33 | 18.59 |
-| DS-CNN-S | depthwise-sep | 22.02 | 2.66 | 28.88 | 16.49 | 94.88 | 94.91 | 304.10 | 149.76 | 139.01 | 2.03 | 56.37 | 6.68 | 7.59 |
-| DS-CNN-M | depthwise-sep | 133.47 | 16.43 | 149.08 | 43.49 | 95.28 | 95.42 | 1264.00 | 819.69 |  | 1.54 | 49.90 | 1.22 | 22.87 |
-| DS-CNN-L | depthwise-sep | 407.65 | 50.55 | 436.94 | 69.49 | 94.91 | 94.88 | 6141.35 | 5091.84 |  | 1.21 | 100.74 | 0.20 | 42.95 |
-| res8-narrow | 3x3 conv | 19.89 | 7.00 | 23.90 | 22.57 | 94.44 | 92.55 | 624.25 | 349.60 | 326.13 | 1.79 | 49.92 | 2.86 | 4.56 |
-| res8 | 3x3 conv | 110.30 | 37.12 | 116.66 | 47.92 | 95.23 | 94.42 | 2313.93 | 1474.40 |  | 1.57 | 39.72 | 0.68 | 2625.24 |
-| res26-narrow | 3x3 conv | 78.38 | 78.66 | 92.30 | 61.04 | 96.04 | 95.61 | 5046.51 | 3266.52 | 3013.89 | 1.54 | 41.53 | 0.31 | 13.77 |
-| res15p | 3x3 conv | 237.87 | 78.58 | 250.32 | 47.92 | 95.39 | 95.12 | 4333.79 | 3054.01 |  | 1.42 | 38.86 | 0.33 | 201.35 |
+## Summary
 
-### Board vs reference on the diverse input subset
+| Optimization | What it does | How much better |
+|---|---|---|
+| Direct limb I/O | Writes operands straight into the big-integer limbs in RAM instead of going through the slow mbedtls read/write calls | 171 s -> 102 s (1.67x faster) |
+| Direct register driver | Skips mbedtls and drives the multiplier's registers directly, cutting ~19 us of overhead off every multiply | 102 s -> 63 s (2.7x faster than start) |
+| Overlap | CPU preps the next job while the multiplier is still running instead of waiting on it | 63 s -> 44 s (3.9x faster than start) |
+| 4-bit weights | Smaller numbers mean more fit in each multiply, so fewer multiplies overall | 44 s -> 31 s (1.4x faster) |
+| Two cores | Accelerator on one core, normal CPU code on the other, each layer split between them | 1.2x faster than one CPU core |
 
-| model | board_clips | bit_exact_pct | board_acc_pct | clip_lat_ms_mean | clip_lat_ms_min | clip_lat_ms_max | clip_lat_us_std |
+The first four stack up: 171 s down to 31 s, about 5.5x overall. The last step changes the models, so that number comes with an accuracy cost (see section 4).
+
+The accelerator alone never beats the optimized CPU kernel, which takes 14.6 s for the ten models. The RSA path goes from 0.09x of CPU speed to 0.33x with int8 models and 0.47x with 4-bit weights. It only gets ahead of one CPU core when it runs next to one (section 5), and that setup still loses to just using both cores for the CPU kernel.
+
+| Step | All ten models (s) | vs start | vs optimized CPU |
+|---|---|---|---|
+| Start (everything through mbedtls) | 171.38 | 1.00x | 0.09x |
+| + direct limb I/O | 102.49 | 1.67x | 0.14x |
+| + direct register driver | 63.37 | 2.70x | 0.23x |
+| + overlap | 43.68 | 3.92x | 0.33x |
+| + 4-bit weights | 31.44 | 5.45x | 0.47x |
+
+Every step was checked bit for bit against the numpy simulation: 40/40 clips for the first four rows, 10/10 for 4-bit weights.
+
+![Total time after each optimization](figures/rsa_opt_gains.png)
+
+## Per model
+
+![Latency per model](figures/rsa_opt_models.png)
+
+| Model | CPU (ms) | Start (ms) | + limb I/O (ms) | + driver (ms) | + overlap (ms) | Overlap vs start | Overlap vs CPU |
 |---|---|---|---|---|---|---|---|
-| DNN-L | 240 | 100.00 | 75.83 | 59.57 | 59.55 | 59.59 | 7.35 |
-| TC-ResNet8 | 240 | 100.00 | 91.67 | 59.28 | 59.24 | 59.32 | 14.80 |
-| TC-ResNet14-1.5 | 240 | 100.00 | 92.08 | 300.38 | 300.32 | 300.50 | 22.85 |
-| DS-CNN-S | 240 | 100.00 | 92.50 | 150.56 | 150.50 | 151.31 | 57.66 |
-| DS-CNN-M | 240 | 100.00 | 88.75 | 819.69 | 819.58 | 819.87 | 47.67 |
-| DS-CNN-L | 240 | 100.00 | 89.17 | 5091.91 | 5091.59 | 5092.30 | 124.98 |
-| res8-narrow | 240 | 100.00 | 87.08 | 349.89 | 349.84 | 350.53 | 46.33 |
-| res8 | 240 | 100.00 | 89.17 | 1471.57 | 1471.25 | 1472.10 | 141.79 |
-| res26-narrow | 240 | 100.00 | 90.83 | 3266.62 | 3266.36 | 3266.93 | 87.28 |
-| res15p | 240 | 100.00 | 90.83 | 3056.86 | 3056.30 | 3057.09 | 151.38 |
+| DNN-L | 59.57 | 1151.34 | 742.90 | 678.05 | 444.17 | 2.59x | 0.13x |
+| TC-ResNet8 | 59.25 | 728.30 | 423.40 | 271.00 | 176.17 | 4.13x | 0.34x |
+| TC-ResNet14-1.5 | 300.43 | 2593.61 | 1520.56 | 1056.49 | 645.20 | 4.02x | 0.47x |
+| DS-CNN-S | 149.76 | 2049.26 | 1162.39 | 887.47 | 572.96 | 3.58x | 0.26x |
+| DS-CNN-M | 819.69 | 15782.09 | 9302.08 | 5800.75 | 3617.07 | 4.36x | 0.23x |
+| DS-CNN-L | 5091.84 | 54228.63 | 30875.12 | 19333.21 | 12031.52 | 4.51x | 0.42x |
+| res8-narrow | 349.60 | 2813.76 | 1814.43 | 1133.42 | 871.48 | 3.23x | 0.40x |
+| res8 | 1474.40 | 15133.77 | 9638.96 | 5889.73 | 4408.21 | 3.43x | 0.33x |
+| res26-narrow | 3266.52 | 44511.98 | 26554.83 | 15870.98 | 11675.08 | 3.81x | 0.28x |
+| res15p | 3054.01 | 32384.84 | 20459.79 | 12450.02 | 9238.18 | 3.51x | 0.33x |
 
-![latency](figures/latency.png)
+## 1. Direct limb I/O (171 s -> 102 s)
 
-## 2. Where the time goes (optimised kernels, % of inference time per operator class)
+The multiply was only part of each step. The rest went into `mbedtls_mpi_read_binary`, `write_binary` and `sub_mpi`, all through the public API on every multiply. Packed operands are just bytes in a known layout, so I write them straight into the limbs and read the product straight back out. The multiply itself still goes through mbedtls at this step. RSA_OPT mask 1.
 
-| model | 1-D conv (k>1) | add / affine / pool+head | dense kxk conv | depthwise 3x3 | fc | pointwise 1x1 | total_ms |
-|---|---|---|---|---|---|---|---|
-| DNN-L | 0.0 | 1.2 | 0.0 | 0.0 | 98.8 | 0.0 | 59.5 |
-| TC-ResNet8 | 89.9 | 2.8 | 0.0 | 0.0 | 0.0 | 7.4 | 59.2 |
-| TC-ResNet14-1.5 | 95.7 | 1.6 | 0.0 | 0.0 | 0.0 | 2.7 | 300.3 |
-| DS-CNN-S | 0.0 | 0.3 | 20.1 | 20.3 | 0.0 | 59.2 | 149.7 |
-| DS-CNN-M | 0.0 | 0.1 | 10.0 | 9.8 | 0.0 | 80.1 | 819.6 |
-| DS-CNN-L | 0.0 | 0.0 | 2.6 | 3.1 | 0.0 | 94.3 | 5091.8 |
-| res8-narrow | 0.0 | 4.6 | 95.4 | 0.0 | 0.0 | 0.0 | 349.6 |
-| res8 | 0.0 | 2.6 | 97.4 | 0.0 | 0.0 | 0.0 | 1474.3 |
-| res26-narrow | 0.0 | 5.9 | 94.1 | 0.0 | 0.0 | 0.0 | 3266.5 |
-| res15p | 0.0 | 2.4 | 97.6 | 0.0 | 0.0 | 0.0 | 3053.9 |
+## 2. Direct register driver (102 s -> 63 s)
 
-Share of MACs for comparison:
+Even with free I/O, every mbedtls multiply pays a fixed cost for its lock, clock gating and power-down toggling. A 64-bit multiply already takes about 19 us. The driver (`benchmark/firmware/src/mpi_hw.h`) enables the unit once per layer and writes the registers directly, using the same register sequence as ESP-IDF. It also reads the product with plain loads instead of the safe accessor, which is about 7x faster at 2048 bits. That is only valid while one core uses the unit, and I checked it against mbedtls on 200 random multiplies per size. RSA_OPT mask 8.
 
-| model | 1-D conv (k>1) | add / affine / pool+head | dense kxk conv | depthwise 3x3 | fc | pointwise 1x1 |
-|---|---|---|---|---|---|---|
-| DNN-L | 0.0 | 0.9 | 0.0 | 0.0 | 99.1 | 0.0 |
-| TC-ResNet8 | 96.2 | 0.0 | 0.0 | 0.0 | 0.0 | 3.8 |
-| TC-ResNet14-1.5 | 98.0 | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 |
-| DS-CNN-S | 0.0 | 0.0 | 12.0 | 10.8 | 0.0 | 77.1 |
-| DS-CNN-M | 0.0 | 0.0 | 5.2 | 4.7 | 0.0 | 90.0 |
-| DS-CNN-L | 0.0 | 0.0 | 2.7 | 3.1 | 0.0 | 94.2 |
-| res8-narrow | 0.0 | 0.0 | 100.0 | 0.0 | 0.0 | 0.0 |
-| res8 | 0.0 | 0.0 | 100.0 | 0.0 | 0.0 | 0.0 |
-| res26-narrow | 0.0 | 0.0 | 100.0 | 0.0 | 0.0 | 0.0 |
-| res15p | 0.0 | 0.0 | 100.0 | 0.0 | 0.0 | 0.0 |
+| Operand bits | mbedtls (us) | Direct driver (us) | Saved (us) |
+|---|---|---|---|
+| 512 | 25.37 | 5.79 | 19.58 |
+| 1024 | 40.72 | 15.27 | 25.45 |
+| 1536 | 60.16 | 28.95 | 31.21 |
+| 2048 | 84.03 | 47.07 | 36.96 |
 
-![time share](figures/time_by_operator.png)
+The direct driver column is load + hardware compute + plain-load read, from `results/raw/rsa_hw_driver.csv`.
 
-## 3. RSA / MPI accelerator primitives (mbedtls `mpi_mul`, hardware path)
+The driver has no mbedtls arithmetic, so it also drops the 2048-bit bias add and unpacks the signed slots with a borrow chain.
 
-| bits_a | bits_b | hw_us | sw_us | speedup | match |
+## 3. Overlap (63 s -> 44 s)
+
+The multiply can run on its own but the code was sitting there waiting for it. Now the CPU unpacks the previous product and builds the next operands while the multiplier runs. Wall time ends up close to the larger of the multiplier path and the CPU work. RSA_OPT mask 24 (driver + overlap).
+
+## 4. 4-bit weights (44 s -> 31 s)
+
+Narrower weights mean smaller products, so the planner can pick narrower slots and fit more in each multiply. These are the same models with weights re-rounded to 4 bits after training (`benchmark/export/lowbit.py`), no retraining. Activations stay 8-bit. Compared at mask 24, measured in the same session:
+
+| Model | int8 RSA (ms) | 4-bit RSA (ms) | Speedup | int8 accuracy (%) | 4-bit accuracy (%) |
 |---|---|---|---|---|---|
-| 64.00 | 64.00 | 19.74 | 2.12 | 0.11 | 1.00 |
-| 128.00 | 128.00 | 20.50 | 2.48 | 0.12 | 1.00 |
-| 256.00 | 256.00 | 22.04 | 7.38 | 0.34 | 1.00 |
-| 384.00 | 384.00 | 23.58 | 15.04 | 0.64 | 1.00 |
-| 512.00 | 512.00 | 25.13 | 26.54 | 1.06 | 1.00 |
-| 768.00 | 768.00 | 37.39 | 56.55 | 1.51 | 1.00 |
-| 1024.00 | 1024.00 | 40.45 | 97.91 | 2.42 | 1.00 |
-| 1536.00 | 1536.00 | 60.07 | 215.47 | 3.59 | 1.00 |
-| 2048.00 | 2048.00 | 84.22 | 380.85 | 4.52 | 1.00 |
-| 256.00 | 2048.00 | 73.08 | 47.66 | 0.65 | 1.00 |
-| 512.00 | 2048.00 | 74.93 | 95.35 | 1.27 | 1.00 |
-| 1024.00 | 2048.00 | 78.09 | 189.31 | 2.42 | 1.00 |
-| 2048.00 | 256.00 | 73.22 | 55.71 | 0.76 | 1.00 |
-| 128.00 | 1024.00 | 35.32 | 12.53 | 0.35 | 1.00 |
-| 1024.00 | 128.00 | 35.31 | 16.75 | 0.47 | 1.00 |
+| DNN-L | 440.88 | 360.20 | 1.22x | 86.12 | 85.75 |
+| TC-ResNet8 | 175.28 | 135.98 | 1.29x | 95.18 | 94.61 |
+| TC-ResNet14-1.5 | 688.42 | 490.69 | 1.40x | 95.56 | 94.82 |
+| DS-CNN-S | 570.42 | 553.88 | 1.03x | 94.91 | 92.36 |
+| DS-CNN-M | 3609.75 | 3518.75 | 1.03x | 95.42 | 95.01 |
+| DS-CNN-L | 12003.13 | 13520.38 | 0.89x | 94.88 | 95.01 |
+| res8-narrow | 876.08 | 483.20 | 1.81x | 92.55 | 82.06 |
+| res8 | 4408.10 | 2138.24 | 2.06x | 94.42 | 93.85 |
+| res26-narrow | 11700.45 | 5881.99 | 1.99x | 95.61 | 94.58 |
+| res15p | 9243.01 | 4358.08 | 2.12x | 95.12 | 94.63 |
+| All ten (s, mean accuracy) | 43.72 | 31.44 | 1.39x | 93.98 | 92.27 |
 
-![mul](figures/mul_latency.png)
+The gain is uneven. The res models get about 2x, the DS-CNNs barely move, and DS-CNN-L gets slower. Mean accuracy drops 1.7 points, but most of that is res8-narrow, which loses 10.5 points.
 
-Pack / unpack / API costs (per 2048-bit operand):
+![int8 vs 4-bit weights, speed and accuracy](figures/lowbit_speed.png)
 
-| slot_bytes | slots | widen_us | read_binary_us | write_binary_us | extract_acc_us | widen_ns/slot | extract_ns/slot | bias_add_2048bit_us |
-|---|---|---|---|---|---|---|---|---|
-| 1.00 | 256.00 | 4.86 | 21.30 | 28.09 | 17.27 | 19.00 | 67.50 |  |
-| 2.00 | 128.00 | 2.72 | 21.22 | 28.14 | 11.83 | 21.20 | 92.40 |  |
-| 3.00 | 85.00 | 1.96 | 21.14 | 28.10 | 10.01 | 23.00 | 117.80 |  |
-| 4.00 | 64.00 | 1.61 | 21.26 | 28.10 | 8.10 | 25.20 | 126.50 |  |
-|  |  |  |  |  |  |  |  | 8.21 |
+## 5. Two cores (1.2x faster than one CPU core)
 
-Dual-core overlap (MPI multiplies on one core, optimised CPU conv on the other):
+Dense conv and fc layers get split by output channel. The accelerator path (driver + overlap) runs some channels on one core and the optimized CPU kernel runs the rest on the other. The split starts from measured single-core layer times and gets re-balanced from how long each side took. Depthwise layers and the other ops stay on one core. These are int8 models, and the table is the last re-balancing round for every model. All runs were bit-exact.
 
-```
-OV cpu_op=2 cpu_alone_us=3245225 cpu_concurrent_us=3229709 (slowdown 0.995x)  mpi_alone_per_call_us=83.87 mpi_concurrent_per_call_us=83.87 (slowdown 1.000x)  wall_us=3229827  mults_during_cpu=38509
-```
+Plain-load reads aren't safe with the other core running, so this path reads the product with the safe accessor.
 
-Call-time jitter: `J 2048x2048 calls=1000 min_us=83.41 avg_us=83.90 max_us=91.66`
+| Model | CPU, 1 core (ms) | CPU, 2 cores (ms) | Accelerator + CPU (ms) | vs 1 core | vs 2 cores |
+|---|---|---|---|---|---|
+| DNN-L | 59.5 | 41.2 | 57.8 | 1.03x | 0.71x |
+| TC-ResNet8 | 59.8 | 32.2 | 50.4 | 1.18x | 0.64x |
+| TC-ResNet14-1.5 | 301.5 | 131.1 | 204.7 | 1.47x | 0.64x |
+| DS-CNN-S | 151.5 | 92.3 | 141.5 | 1.07x | 0.65x |
+| DS-CNN-M | 826.9 | 391.6 | 733.1 | 1.13x | 0.53x |
+| DS-CNN-L | 5115.8 | 2346.4 | 3986.4 | 1.28x | 0.59x |
+| res8-narrow | 355.8 | 196.0 | 337.4 | 1.05x | 0.58x |
+| res8 | 1519.4 | 790.7 | 1259.8 | 1.21x | 0.63x |
+| res26-narrow | 3313.1 | 1856.8 | 3033.9 | 1.09x | 0.61x |
+| res15p | 3075.2 | 1567.0 | 2467.0 | 1.25x | 0.64x |
+| All ten (s) | 14.78 | 7.45 | 12.27 | 1.20x | 0.61x |
 
-## 4. RSA-packed layers vs CPU, layer by layer (same synthetic data, bit-exact check on every layer)
+This is the only setup where the accelerator makes inference faster than one CPU core. It does not beat using the second core for the CPU kernel: two CPU cores are 1.98x faster than one, and accelerator + CPU is 1.20x. The accelerator takes up a whole core to feed it and gives back about a third of a core.
 
-`ratio` = CPU-optimised time / RSA-packed time over the packable conv/fc layers (>1 means the RSA path is faster). `ratio_pipelined` = same with pack/unpack hidden behind the multiplier (projection for an async driver).
+## Caveats
 
-| config | model | layers_packed | exact | cpu_opt_ms | packed_ms | ratio | ratio_pipelined | best_layer_ratio | macs_per_mul | layers_that_win |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 2x2 | DNN-L | 3 | 3 | 16.31 | 218.69 | 0.07 | 0.09 | 0.08 | 227.87 | 0 |
-| 2x2 | TC-ResNet8 | 10 | 10 | 46.12 | 152.79 | 0.30 | 0.40 | 0.68 | 784.48 | 0 |
-| 2x2 | TC-ResNet14-1.5 | 16 | 16 | 182.49 | 496.67 | 0.37 | 0.47 | 0.67 | 1082.07 | 0 |
-| 2x2 | DS-CNN-S | 9 | 9 | 135.83 | 565.02 | 0.24 | 0.38 | 0.87 | 302.92 | 0 |
-| 2x2 | DS-CNN-M | 9 | 9 | 605.90 | 4345.19 | 0.14 | 0.19 | 0.66 | 267.51 | 0 |
-| 2x2 | DS-CNN-L | 11 | 11 | 1655.39 | 13726.47 | 0.12 | 0.16 | 0.57 | 258.29 | 0 |
-| 2x2 | res8-narrow | 6 | 6 | 200.34 | 285.69 | 0.70 | 1.05 | 0.70 | 2778.75 | 0 |
-| 2x2 | res8 | 6 | 6 | 968.59 | 1494.90 | 0.65 | 0.93 | 0.65 | 2861.41 | 0 |
-| 2x2 | res26-narrow | 24 | 24 | 2531.24 | 3837.82 | 0.66 | 0.96 | 0.66 | 2442.86 | 0 |
-| 2x2 | res15p | 13 | 13 | 2098.66 | 3239.59 | 0.65 | 0.93 | 0.65 | 2861.41 | 0 |
-| 4x4 | DNN-L | 3 | 3 | 16.31 | 381.26 | 0.04 | 0.07 | 0.04 | 89.14 | 0 |
-| 4x4 | TC-ResNet8 | 10 | 10 | 46.11 | 247.37 | 0.19 | 0.24 | 0.36 | 586.59 | 0 |
-| 4x4 | TC-ResNet14-1.5 | 16 | 16 | 182.48 | 888.61 | 0.21 | 0.26 | 0.35 | 678.11 | 0 |
-| 4x4 | DS-CNN-S | 9 | 9 | 135.78 | 933.20 | 0.15 | 0.20 | 0.39 | 241.28 | 0 |
-| 4x4 | DS-CNN-M | 9 | 9 | 605.62 | 6319.74 | 0.10 | 0.13 | 0.38 | 246.13 | 0 |
-| 4x4 | DS-CNN-L | 11 | 11 | 1654.91 | 19088.43 | 0.09 | 0.11 | 0.38 | 248.81 | 0 |
-| 4x4 | res8-narrow | 6 | 6 | 200.33 | 726.51 | 0.28 | 0.36 | 0.28 | 926.25 | 0 |
-| 4x4 | res8 | 6 | 6 | 968.63 | 3913.72 | 0.25 | 0.32 | 0.25 | 953.80 | 0 |
-| 4x4 | res26-narrow | 24 | 24 | 2530.84 | 11485.25 | 0.22 | 0.27 | 0.22 | 642.86 | 0 |
-| 4x4 | res15p | 13 | 13 | 2098.75 | 8474.14 | 0.25 | 0.32 | 0.25 | 953.80 | 0 |
-| 8x8 | DNN-L | 3 | 3 | 16.30 | 563.49 | 0.03 | 0.04 | 0.03 | 89.14 | 0 |
-| 8x8 | TC-ResNet8 | 10 | 10 | 46.12 | 374.67 | 0.12 | 0.15 | 0.26 | 351.32 | 0 |
-| 8x8 | TC-ResNet14-1.5 | 16 | 16 | 182.47 | 1316.05 | 0.14 | 0.17 | 0.26 | 442.19 | 0 |
-| 8x8 | DS-CNN-S | 8 | 8 | 108.13 | 1072.57 | 0.10 | 0.14 | 0.27 | 260.71 | 0 |
-| 8x8 | DS-CNN-M | 8 | 8 | 531.70 | 8818.21 | 0.06 | 0.08 | 0.26 | 129.29 | 0 |
-| 8x8 | DS-CNN-L | 10 | 10 | 1536.36 | 28023.39 | 0.05 | 0.07 | 0.26 | 127.69 | 0 |
-| 8x8 | res8-narrow | 6 | 6 | 200.36 | 1560.89 | 0.13 | 0.15 | 0.13 | 365.62 | 0 |
-| 8x8 | res8 | 6 | 6 | 968.66 | 8664.80 | 0.11 | 0.13 | 0.11 | 365.62 | 0 |
-| 8x8 | res26-narrow | 24 | 24 | 2531.25 | 24000.56 | 0.11 | 0.13 | 0.11 | 310.34 | 0 |
-| 8x8 | res15p | 13 | 13 | 2098.82 | 18767.22 | 0.11 | 0.13 | 0.11 | 365.62 | 0 |
-| 8x8 (mbedtls API I/O) | DNN-L | 3 | 3 | 16.31 | 712.03 | 0.02 | 0.04 | 0.02 | 89.14 | 0 |
-| 8x8 (mbedtls API I/O) | TC-ResNet8 | 10 | 10 | 46.12 | 535.70 | 0.09 | 0.15 | 0.18 | 351.32 | 0 |
-| 8x8 (mbedtls API I/O) | TC-ResNet14-1.5 | 16 | 16 | 182.49 | 1880.72 | 0.10 | 0.17 | 0.18 | 442.19 | 0 |
-| 8x8 (mbedtls API I/O) | DS-CNN-S | 8 | 8 | 108.14 | 1576.08 | 0.07 | 0.13 | 0.20 | 260.71 | 0 |
-| 8x8 (mbedtls API I/O) | DS-CNN-M | 8 | 8 | 531.72 | 12380.01 | 0.04 | 0.08 | 0.19 | 129.29 | 0 |
-| 8x8 (mbedtls API I/O) | DS-CNN-L | 10 | 10 | 1536.50 | 39371.16 | 0.04 | 0.07 | 0.19 | 127.69 | 0 |
-| 8x8 (mbedtls API I/O) | res8-narrow | 6 | 6 | 200.26 | 2232.19 | 0.09 | 0.15 | 0.09 | 365.62 | 0 |
-| 8x8 (mbedtls API I/O) | res8 | 6 | 6 | 968.62 | 12349.32 | 0.08 | 0.13 | 0.08 | 365.62 | 0 |
-| 8x8 (mbedtls API I/O) | res26-narrow | 24 | 24 | 2530.99 | 35378.94 | 0.07 | 0.13 | 0.07 | 310.34 | 0 |
-| 8x8 (mbedtls API I/O) | res15p | 13 | 13 | 2098.73 | 26757.16 | 0.08 | 0.13 | 0.08 | 365.62 | 0 |
-
-### Whole-model projection (built from measured per-layer numbers; not an end-to-end RSA run)
-
-`forced` = every packable layer on the RSA path; `best_of` = each layer uses whichever of CPU / RSA is faster (oracle); `pipelined` = pack/unpack overlapped with the multiplier.
-
-| config | model | cpu_ms | all_packable_on_RSA_ms | forced_speedup | best_of_per_layer_ms | speedup_oracle | speedup_oracle_pipelined | layers_offloaded | layers_offloaded_pipelined |
-|---|---|---|---|---|---|---|---|---|---|
-| 2x2 | DNN-L | 59.57 | 219.46 | 0.27 | 59.57 | 1.00 | 1.00 | 0 | 0 |
-| 2x2 | TC-ResNet8 | 59.25 | 154.47 | 0.38 | 59.25 | 1.00 | 1.01 | 0 | 1 |
-| 2x2 | TC-ResNet14-1.5 | 300.43 | 501.50 | 0.60 | 300.43 | 1.00 | 1.07 | 0 | 7 |
-| 2x2 | DS-CNN-S | 149.76 | 565.46 | 0.26 | 149.76 | 1.00 | 1.05 | 0 | 1 |
-| 2x2 | DS-CNN-M | 819.69 | 4346.25 | 0.19 | 819.69 | 1.00 | 1.00 | 0 | 0 |
-| 2x2 | DS-CNN-L | 5091.84 | 13728.10 | 0.37 | 5091.84 | 1.00 | 1.00 | 0 | 0 |
-| 2x2 | res8-narrow | 349.60 | 401.55 | 0.87 | 349.60 | 1.00 | 1.14 | 0 | 6 |
-| 2x2 | res8 | 1474.40 | 1762.60 | 0.84 | 1474.40 | 1.00 | 1.13 | 0 | 6 |
-| 2x2 | res26-narrow | 3266.52 | 4134.89 | 0.79 | 3266.52 | 1.00 | 1.11 | 0 | 24 |
-| 2x2 | res15p | 3054.01 | 3544.16 | 0.86 | 3049.42 | 1.00 | 1.19 | 1 | 13 |
-| 4x4 | DNN-L | 59.57 | 382.03 | 0.16 | 59.57 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | TC-ResNet8 | 59.25 | 249.06 | 0.24 | 59.25 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | TC-ResNet14-1.5 | 300.43 | 893.44 | 0.34 | 300.43 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | DS-CNN-S | 149.76 | 933.64 | 0.16 | 149.76 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | DS-CNN-M | 819.69 | 6320.80 | 0.13 | 819.69 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | DS-CNN-L | 5091.84 | 19090.06 | 0.27 | 5091.84 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | res8-narrow | 349.60 | 842.36 | 0.42 | 349.60 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | res8 | 1474.40 | 4181.41 | 0.35 | 1474.40 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | res26-narrow | 3266.52 | 11782.32 | 0.28 | 3266.52 | 1.00 | 1.00 | 0 | 0 |
-| 4x4 | res15p | 3054.01 | 8778.71 | 0.35 | 3054.01 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | DNN-L | 59.57 | 564.26 | 0.11 | 59.57 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | TC-ResNet8 | 59.25 | 376.35 | 0.16 | 59.25 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | TC-ResNet14-1.5 | 300.43 | 1320.88 | 0.23 | 300.43 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | DS-CNN-S | 149.76 | 1103.17 | 0.14 | 149.76 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | DS-CNN-M | 819.69 | 8901.03 | 0.09 | 819.69 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | DS-CNN-L | 5091.84 | 28156.00 | 0.18 | 5091.84 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | res8-narrow | 349.60 | 1676.74 | 0.21 | 349.60 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | res8 | 1474.40 | 8932.50 | 0.17 | 1474.40 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | res26-narrow | 3266.52 | 24297.63 | 0.13 | 3266.52 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 | res15p | 3054.01 | 19071.79 | 0.16 | 3054.01 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | DNN-L | 59.57 | 712.80 | 0.08 | 59.57 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | TC-ResNet8 | 59.25 | 537.38 | 0.11 | 59.25 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | TC-ResNet14-1.5 | 300.43 | 1885.55 | 0.16 | 300.43 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | DS-CNN-S | 149.76 | 1606.68 | 0.09 | 149.76 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | DS-CNN-M | 819.69 | 12462.83 | 0.07 | 819.69 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | DS-CNN-L | 5091.84 | 39503.78 | 0.13 | 5091.84 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | res8-narrow | 349.60 | 2348.05 | 0.15 | 349.60 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | res8 | 1474.40 | 12617.02 | 0.12 | 1474.40 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | res26-narrow | 3266.52 | 35676.01 | 0.09 | 3266.52 | 1.00 | 1.00 | 0 | 0 |
-| 8x8 (mbedtls API I/O) | res15p | 3054.01 | 27061.73 | 0.11 | 3054.01 | 1.00 | 1.00 | 0 | 0 |
-
-![ratio](figures/rsa_layer_ratio.png)
-
-![breakdown](figures/rsa_time_breakdown.png)
-
-Layers that cannot be packed at all (kernel span > operand capacity or accumulator overflow):
-
-| model | op | ab | wb | k | macs | reason |
-|---|---|---|---|---|---|---|
-| s | 0 | 8 | 8 | 40.00 | 320000.00 | kernel_span_exceeds_operand |
-| m | 0 | 8 | 8 | 40.00 | 860000.00 | kernel_span_exceeds_operand |
-| l | 0 | 8 | 8 | 40.00 | 1380000.00 | kernel_span_exceeds_operand |
-
+- The 1.2x is against the CPU kernel used in these runs. In a separate test, reordering that kernel's loops made it 1.34x faster (15.09 s -> 11.22 s, `results/raw/cpu_block_latency.csv`). That reorder isn't in this repo and the two-core numbers weren't re-measured against it. Next to a CPU kernel that fast, 12.27 s would not beat one core, though the hybrid's CPU side would speed up too.
+- One inference per model per run. Repeat runs of the same setup varied by up to about 3%.
+- CPU kernels are portable C. Hand-written assembly could be faster, which would widen the gap to the RSA path.
+- Energy wasn't measured because there's no current sensor on the board.
+- These numbers were measured before I trimmed the unrelated experiments out of the firmware. The trimmed firmware builds but hasn't been re-run on the board yet.

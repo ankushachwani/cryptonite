@@ -1,11 +1,9 @@
-// Direct driver for the ESP32 RSA/MPI multiplier (the "Z = X * Y" mode), bypassing mbedtls. Same register sequence as ESP-IDF v4.4
-// components/mbedtls/port/esp32/bignum.c (esp_mpi_mul_mpi_hw_op), but:
-//   * the unit is enabled once per layer instead of once per multiply (no clock gating, power-down toggling or lock per call),
-//   * operands are plain little-endian word arrays (no mbedtls_mpi bookkeeping: bitlen scans, grow, copy),
-//   * the multiply is asynchronous: start() returns immediately, so the CPU can work on the previous product or the next operands while the
-//     hardware runs; wait() polls the completion flag,
-//   * status polling and result reads use the same DPORT-safe accessors as mbedtls (esp_dport_access_read_buffer for the bulk result read).
-// Only one CPU may use the unit between acquire() and release() (nothing else in the firmware does).
+// Direct driver for the ESP32 RSA/MPI multiplier, skipping mbedtls.
+// Same register sequence as esp_mpi_mul_mpi_hw_op in ESP-IDF v4.4 (components/mbedtls/port/esp32/bignum.c), with three changes:
+//   - the unit is enabled once per layer instead of once per multiply. That per-call lock/clock/power-down work is the ~19us I wanted gone
+//   - operands are plain little-endian word arrays, no mbedtls_mpi bookkeeping
+//   - start() returns right away so the CPU can do other work while the multiply runs (overlap). wait() polls for done
+// Only one core can use the unit between acquire() and release().
 #pragma once
 #include <stdint.h>
 #include "soc/hwcrypto_reg.h"
@@ -15,13 +13,13 @@
 
 namespace mpihw {
 
-static inline uint32_t hw_words(uint32_t words) { return (words + 15u) & ~15u; }                                                       // operands are padded to 512-bit blocks
-static const uint32_t MAX_WORDS = 64;                                                                                                  // 2048-bit operands, 4096-bit product
+// operands get padded to 512-bit blocks
+static inline uint32_t hw_words(uint32_t words) { return (words + 15u) & ~15u; }
 
 static inline bool acquire() {
   periph_module_enable(PERIPH_RSA_MODULE);
   DPORT_REG_CLR_BIT(DPORT_RSA_PD_CTRL_REG, DPORT_RSA_PD);
-  for (uint32_t n = 2000000; n; n--) if (DPORT_REG_READ(RSA_CLEAN_REG) == 1) return true;     // same read as ESP-IDF
+  for (uint32_t n = 2000000; n; n--) if (DPORT_REG_READ(RSA_CLEAN_REG) == 1) return true;
   return false;
 }
 static inline void release() {
@@ -29,8 +27,8 @@ static inline void release() {
   periph_module_disable(PERIPH_RSA_MODULE);
 }
 
-// Load X (xw words) into the X block and Y (yw words) into the upper half of the Z block, both zero-extended to hw words; zero the lower half of
-// the Z block (the previous product lives there). hw must be hw_words(max(xw, yw)).
+// X goes in the X block, Y in the upper half of the Z block, both zero-extended to hw words. The lower half of Z still holds the last
+// product so it gets zeroed too. hw must be hw_words(max(xw, yw)).
 static inline void load(const uint32_t* x, uint32_t xw, const uint32_t* y, uint32_t yw, uint32_t hw) {
   volatile uint32_t* xb = (volatile uint32_t*)RSA_MEM_X_BLOCK_BASE;
   volatile uint32_t* zb = (volatile uint32_t*)RSA_MEM_Z_BLOCK_BASE;
@@ -43,17 +41,17 @@ static inline void load(const uint32_t* x, uint32_t xw, const uint32_t* y, uint3
 }
 static inline void start(uint32_t hw) {
   DPORT_REG_WRITE(RSA_M_DASH_REG, 0);
-  DPORT_REG_WRITE(RSA_MULT_MODE_REG, ((hw * 2) / 16) + 7);       // number of 512-bit blocks of the result, plus 7
-  DPORT_REG_WRITE(RSA_INTERRUPT_REG, 1);                          // clear the done flag (this write also orders the operand stores before the start)
+  DPORT_REG_WRITE(RSA_MULT_MODE_REG, ((hw * 2) / 16) + 7);       // 512-bit blocks in the result, plus 7
+  DPORT_REG_WRITE(RSA_INTERRUPT_REG, 1);                          // clears the done flag, also orders the operand stores before the start
   DPORT_REG_WRITE(RSA_MULT_START_REG, 1);
 }
-static inline bool done() { return DPORT_REG_READ(RSA_INTERRUPT_REG) == 1; }
 static inline bool wait(uint32_t max_polls = 2000000) {
   while (DPORT_REG_READ(RSA_INTERRUPT_REG) != 1) { if (!--max_polls) return false; }
   DPORT_REG_WRITE(RSA_INTERRUPT_REG, 1); return true;
 }
+// Safe read, needed when the other core is running code (two-core kernel). It stalls the other core while it reads.
 static inline void read_z(uint32_t* z, uint32_t zw) { esp_dport_access_read_buffer(z, RSA_MEM_Z_BLOCK_BASE, zw); }
-// Plain loads: valid while no other CPU touches DPORT space concurrently (single-core inference; the other core idles).
+// Plain loads, about 7x faster. Only OK while nothing else touches DPORT space, so single-core runs only.
 static inline void read_z_fast(uint32_t* z, uint32_t zw) {
   const volatile uint32_t* p = (const volatile uint32_t*)RSA_MEM_Z_BLOCK_BASE;
   uint32_t i = 0;

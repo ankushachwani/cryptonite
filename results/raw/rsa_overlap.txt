@@ -1,1 +1,0 @@
-OV cpu_op=2 cpu_alone_us=3245225 cpu_concurrent_us=3229709 (slowdown 0.995x)  mpi_alone_per_call_us=83.87 mpi_concurrent_per_call_us=83.87 (slowdown 1.000x)  wall_us=3229827  mults_during_cpu=38509

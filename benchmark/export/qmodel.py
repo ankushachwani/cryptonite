@@ -1,4 +1,4 @@
-"""int8 post-training quantiser + bit-exact numpy reference + on-device blob writer for the KWS model zoo.
+"""int8 post-training quantizer + bit-exact numpy reference + on-device blob writer for the KWS model zoo.
 
 Pipeline for one model key:
     float IR (BN folded, ops in the order the device runs them)        build_float_ir()
@@ -7,7 +7,7 @@ Pipeline for one model key:
  -> numpy integer executor (exactly the arithmetic the ESP32 runs)       run_int()
  -> binary blob parsed by firmware/src/kws_engine.cpp                    write_blob()
 
-Quantisation scheme (TFLite-like, symmetric, zero-point 0):
+Quantization scheme (TFLite-like, symmetric, zero-point 0):
   * weights  int8 per output channel;  activations int8 (signed tensors) or uint8 (post-ReLU tensors), one scale per tensor
   * conv/fc epilogue: out = clip(((relu?max(acc,0):acc) * mult[c] + 2^(sh-1)) >> sh[c]  +  boff[c], lo, hi)
     (boff carries the BatchNorm shift of the res-family, where BN sits after ReLU and cannot be folded into the conv)
@@ -143,7 +143,7 @@ def run_float(net, X, collect=False):
 
 def calibrate(net, Xcal, pct=None, bs=200, nsamp=40000):
     """Choose each tensor's clipping range over the calibration clips and set its scale (int8: /127, uint8: /255).
-    pct=None: pick the clip that minimises the quantisation MSE of the tensor (robust to heavy tails);
+    pct=None: pick the clip that minimises the quantization MSE of the tensor (robust to heavy tails);
     pct=float: fixed |value| percentile."""
     rng = np.random.RandomState(0); samp = {i: [] for i in range(len(net.t))}
     for i in range(0, len(Xcal), bs):
@@ -228,7 +228,7 @@ def _windows(x, kh, kw, sh, sw, ph, pw):                # x: N,H,W,C -> N,oh,ow,
 
 
 def run_int(net, qops, xq, return_all=False):
-    """xq: N x h x w x c int (already quantised input). Returns (int32 accumulators N x ncls, float32 logits)."""
+    """xq: N x h x w x c int (already quantized input). Returns (int32 accumulators N x ncls, float32 logits)."""
     ts = {0: xq.astype(np.int64)}
     for d in qops:
         ty = d['type']; to = net.t[d['out']]
@@ -340,7 +340,7 @@ def write_blob(net, qops, path, name, s_in):
         if d.get('boff') is not None: r['bo_off'] = put(d['boff'], np.int16)
         if 'fscale' in d: r['fs_off'] = put(d['fscale'], np.float32); r['fb_off'] = put(d['fbias'], np.float32)
         ops_b += struct.pack('<8B 4h 4h 4h 4h 4h 7I iiii I I 28x',
-                             r['type'], r['relu'], r['in_signed'], r['out_signed'], r['in_signed_b'], r['flags'], 0, 0,
+                             r['type'], r['relu'], r['in_signed'], r['out_signed'], r['in_signed_b'], r['flags'], 0, d.get('wmax', 0),   # 4-bit weight models store the largest |weight| here, 0 = int8 default
                              r['a'], r['b'], r['out'], r['out2'], r['cin'], r['cout'], r['groups'], 0,
                              r['kh'], r['kw'], r['sh'], r['sw'], r['ph'], r['pw'], r['pool_h'], r['pool_w'], r['ih'], r['iw'], r['oh'], r['ow'],
                              r['w_off'], r['b_off'], r['m_off'], r['sh_off'], r['bo_off'], r['fs_off'], r['fb_off'],

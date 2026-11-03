@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# RSA optimisation study on the board (run on the Pi, repo root): flash, then every switch combination on all ten models. Holds the shared board lock.
-# Resumable: RESUME=1 continues an interrupted run; SKIP_FLASH=1 reuses the firmware already on the board.
+# Measures each optimization on the board: flashes, then runs the 0,1,8,24 masks on all ten models. Run on the Pi, holds the board lock.
+# RESUME=1 continues an interrupted run. SKIP_FLASH=1 reuses the firmware already on the board. Extra arguments go to host/run_rsa_opt.py.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 LOCK="${LOCK:-/usr/local/share/esp32.lock}"; exec 9>>"$LOCK"

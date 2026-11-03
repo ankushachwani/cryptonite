@@ -12,7 +12,7 @@ All inputs come from the **official Speech Commands v0.02 test set**
 
 ## How the roles are split
 
-* `calib` (100 clips per class = 1,200): only used to choose int8 activation scales (post-training quantisation).
+* `calib` (100 clips per class = 1,200): only used to choose int8 activation scales (post-training quantization).
 * `eval` (the other 3,690): every accuracy number in `results/` is computed on these. The board subset is drawn from `eval`.
 
 ## Why the 240 clips are diverse

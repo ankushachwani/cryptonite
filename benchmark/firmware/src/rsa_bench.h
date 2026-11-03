@@ -1,10 +1,14 @@
 #pragma once
 #include <Arduino.h>
 #include "kws_engine.h"
-bool rsa_command(const String& line);   // handles RSA_* commands; returns false if the line is not one of them
-// end-to-end RSA inference (kernel K_RSA)
-double rsa_prepare(const Model& m);     // plan every conv/fc layer of m (cached per model); returns planning time in ms
-bool rsa_layer(const Model& m, int li, const uint8_t* in, uint8_t* out);   // run op li packed on the MPI unit; false = not packable
+bool rsa_command(const String& line);   // handles RSA_OPT, RSA_HW, SPLIT, SPLIT_RESET. false if the line is none of those
+// K_RSA
+double rsa_prepare(const Model& m);     // plans every conv/fc layer of m (cached per model), returns planning time in ms
+bool rsa_layer(const Model& m, int li, const uint8_t* in, uint8_t* out);   // runs op li on the accelerator. false = can't be packed
 void rsa_reset_stats();
-void rsa_op_fields(int li, int reps, char* buf, size_t n);                // per-op RSA breakdown (averaged over reps) for BENCH output
-void rsa_release();                    // free pre-built weight operands and forget the cached plan (call when the model's inference is done)
+void rsa_op_fields(int li, int reps, char* buf, size_t n);                // per-op RSA breakdown for the BENCH output
+// K_HYB / K_CPU2
+void rsa_hyb_prepare(const Model& m, int kernel);   // plans the accelerator share of every split layer (uses the SPLIT table)
+bool rsa_hybrid_layer(const Model& m, int li, const uint8_t* in, uint8_t* out, int kernel);   // splits the layer between two cores. false = run it on one core
+void rsa_hyb_fields(int li, int reps, char* buf, size_t n);
+void rsa_release();                    // forgets the cached plans

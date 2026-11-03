@@ -1,0 +1,121 @@
+{
+ "key": "res8",
+ "label": "res8",
+ "family": "3x3 conv",
+ "frontend": "tang",
+ "n_eval": 3690,
+ "s_in": 0.050933189091719976,
+ "fp32_acc": 0.9523035230352304,
+ "int8_acc": 0.9441734417344173,
+ "int8_vs_fp32_agree": 0.9780487804878049,
+ "arena_bytes": 47924,
+ "blob_bytes": 116664,
+ "macs": 37118790,
+ "weights": 110295,
+ "n_ops": 14,
+ "ops": [
+  {
+   "i": 0,
+   "type": "conv",
+   "tag": "conv0+pool",
+   "macs": 1579500,
+   "k": 9
+  },
+  {
+   "i": 1,
+   "type": "conv",
+   "tag": "conv1",
+   "macs": 5923125,
+   "k": 405
+  },
+  {
+   "i": 2,
+   "type": "conv",
+   "tag": "conv2",
+   "macs": 5923125,
+   "k": 405
+  },
+  {
+   "i": 3,
+   "type": "add",
+   "tag": "res2",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 4,
+   "type": "affine",
+   "tag": "bn2",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 5,
+   "type": "conv",
+   "tag": "conv3",
+   "macs": 5923125,
+   "k": 405
+  },
+  {
+   "i": 6,
+   "type": "conv",
+   "tag": "conv4",
+   "macs": 5923125,
+   "k": 405
+  },
+  {
+   "i": 7,
+   "type": "add",
+   "tag": "res4",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 8,
+   "type": "affine",
+   "tag": "bn4",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 9,
+   "type": "conv",
+   "tag": "conv5",
+   "macs": 5923125,
+   "k": 405
+  },
+  {
+   "i": 10,
+   "type": "conv",
+   "tag": "conv6",
+   "macs": 5923125,
+   "k": 405
+  },
+  {
+   "i": 11,
+   "type": "add",
+   "tag": "res6",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 12,
+   "type": "affine",
+   "tag": "bn6",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 13,
+   "type": "gapfc",
+   "tag": "head",
+   "macs": 540,
+   "k": 45
+  }
+ ],
+ "variant": "w4a8",
+ "acc": 0.9384823848238483,
+ "agree_with_int8": 0.9715447154471545,
+ "weights_bits": 4,
+ "act_bits": 8
+}

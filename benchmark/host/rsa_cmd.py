@@ -1,4 +1,4 @@
-"""Send one RSA_* command and print the raw lines (debug helper): python3 rsa_cmd.py 'RSA_CHAR'"""
+"""Sends one command and prints what comes back: python3 rsa_cmd.py RSA_HW"""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board import Board
