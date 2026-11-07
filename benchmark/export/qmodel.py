@@ -28,13 +28,18 @@ class Tn:                      # tensor descriptor (NHWC, batch 1 on device)
     def n(s): return s.h * s.w * s.c
 
 
+def _dims(t):                   # (h, w, c) the consumers see. A tensor may carry .view = (h, w, c): same bytes, read with another shape
+    v = getattr(t, 'view', None)
+    return v if v is not None else (t.h, t.w, t.c)
+
+
 class Net:                     # float IR under construction
     def __init__(s, h, w, c): s.t = [Tn(h, w, c, True)]; s.ops = []; s.name = ''
     def tensor(s, h, w, c, signed): s.t.append(Tn(h, w, c, signed)); return len(s.t) - 1
     def conv(s, src, W, b, stride, pad, groups=1, relu=True, post=None, pool=(1, 1), tag=''):
         """W: (cout, kh, kw, cin/groups) float; post = (g, bb) per-channel affine applied after relu/pool."""
-        ti = s.t[src]; cout, kh, kw, _ = W.shape
-        oh = (ti.h + 2 * pad[0] - kh) // stride[0] + 1; ow = (ti.w + 2 * pad[1] - kw) // stride[1] + 1
+        ti = s.t[src]; cout, kh, kw, _ = W.shape; ih_, iw_, _c = _dims(ti)
+        oh = (ih_ + 2 * pad[0] - kh) // stride[0] + 1; ow = (iw_ + 2 * pad[1] - kw) // stride[1] + 1
         oh, ow = oh // pool[0], ow // pool[1]
         out = s.tensor(oh, ow, cout, signed=(not relu) or post is not None)
         s.ops.append(dict(type=OP_CONV, a=src, out=out, W=W, b=b, stride=stride, pad=pad, groups=groups, relu=relu, post=post,
@@ -121,7 +126,9 @@ def run_float(net, X, collect=False):
     for op in net.ops:
         ty = op['type']
         if ty == OP_CONV:
-            W = torch.from_numpy(op['W']).permute(0, 3, 1, 2); y = F.conv2d(ts[op['a']], W, torch.from_numpy(op['b']), op['stride'], op['pad'], groups=op['groups'])
+            xin = ts[op['a']]; vw = getattr(net.t[op['a']], 'view', None)
+            if vw is not None: xin = xin.permute(0, 2, 3, 1).reshape(len(X), *vw).permute(0, 3, 1, 2)
+            W = torch.from_numpy(op['W']).permute(0, 3, 1, 2); y = F.conv2d(xin, W, torch.from_numpy(op['b']), op['stride'], op['pad'], groups=op['groups'])
             if op['relu']: y = F.relu(y)
             if op['pool'] != (1, 1): y = F.avg_pool2d(y, op['pool'])
             if op['post'] is not None: g, bb = op['post']; y = y * torch.from_numpy(g).view(1, -1, 1, 1) + torch.from_numpy(bb).view(1, -1, 1, 1)
@@ -233,7 +240,8 @@ def run_int(net, qops, xq, return_all=False):
     for d in qops:
         ty = d['type']; to = net.t[d['out']]
         if ty == OP_CONV:
-            x = ts[d['a']]; N = x.shape[0]; kh, kw = d['kh'], d['kw']
+            x = ts[d['a']]; N = x.shape[0]; kh, kw = d['kh'], d['kw']; vw = getattr(net.t[d['a']], 'view', None)
+            if vw is not None: x = x.reshape(N, *vw)
             win = _windows(x.astype(np.float64), kh, kw, *d['stride'], *d['pad'])            # N,oh,ow,kh,kw,C
             oh, ow = win.shape[1:3]
             if d['groups'] > 1:
@@ -303,7 +311,7 @@ def _macs(net, qops):
     for d in qops:
         ty = d['type']; to = net.t[d['out']]; ti = net.t[d['a']]
         if ty == OP_CONV:
-            cin_g = ti.c // d['groups']
+            cin_g = _dims(ti)[2] // d['groups']
             ph, pw_ = d['pool']; oh, ow = (to.h * ph, to.w * pw_) if ph * pw_ > 1 else (to.h, to.w)
             K = d['kh'] * d['kw'] * cin_g; n = oh * ow * to.c * K
         elif ty == OP_FC: K = ti.n; n = to.c * K
@@ -326,9 +334,9 @@ def write_blob(net, qops, path, name, s_in):
         r = dict(type=ty, relu=int(d.get('relu', False)), in_signed=int(ti.signed), out_signed=int(to.signed),
                  in_signed_b=int(net.t[d['bt']].signed) if ty == OP_ADD else 0, flags=0,
                  a=d['a'], b=d['bt'] if ty == OP_ADD else -1, out=d['out'], out2=-1,
-                 cin=ti.c, cout=to.c, groups=d.get('groups', 1), kh=d.get('kh', 1), kw=d.get('kw', 1),
+                 cin=_dims(ti)[2], cout=to.c, groups=d.get('groups', 1), kh=d.get('kh', 1), kw=d.get('kw', 1),
                  sh=d.get('stride', (1, 1))[0], sw=d.get('stride', (1, 1))[1], ph=d.get('pad', (0, 0))[0], pw=d.get('pad', (0, 0))[1],
-                 pool_h=d.get('pool', (1, 1))[0], pool_w=d.get('pool', (1, 1))[1], ih=ti.h, iw=ti.w, oh=to.h, ow=to.w,
+                 pool_h=d.get('pool', (1, 1))[0], pool_w=d.get('pool', (1, 1))[1], ih=_dims(ti)[0], iw=_dims(ti)[1], oh=to.h, ow=to.w,
                  w_off=0, b_off=0, m_off=0, sh_off=0, bo_off=0, fs_off=0, fb_off=0, ma=d.get('ma', 0), mb=d.get('mb', 0), ash=d.get('ash', 0),
                  k=K, macs=nm)
         if ty == OP_CONV and d['groups'] > 1: r['flags'] = 1                              # depthwise
