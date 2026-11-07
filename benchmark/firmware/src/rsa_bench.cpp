@@ -18,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <type_traits>
+#include <functional>
 
 static inline uint32_t cyc() { return ESP.getCycleCount(); }
 static double MHZ = 240;
@@ -579,10 +580,196 @@ void rsa_hyb_fields(int li, int reps, char* buf, size_t n) {
   const double r = max(1, reps); snprintf(buf, n, " hyb=1 nr=%d side0_us=%.1f side1_us=%.1f wait_us=%.1f", h_nr[li], h_T[li].rsa / r, h_T[li].cpu / r, h_T[li].wait / r);
 }
 
+// ------------------------------------------------------------------------------------------------------------------------------
+// Dense 1-D correlation y[n] = sum_k x[n+k] w[k] (x unsigned a-bit, w signed w-bit): the workload where nearly every slot product the multiplier computes is useful.
+//   CPU plain : 4 outputs per pass, register-sliding window, all data in RAM, kernel in IRAM.
+//   CPU packed: two outputs per 32-bit multiply (x[j] | x[j+1] << 16 times w[k]; needs K * (2^a - 1) * (2^(w-1) - 1) < 2^15).
+//   Accelerator: overlap-add of full polynomial products. The taps (reversed) stay in the unit's X block; each block of B = K samples goes into the Y operand;
+//   the product (B + K - 1 slots) is unpacked and added into the output at the block offset.
+static void __attribute__((noinline, section(".iram1"))) fir_plain(const uint8_t* x, const int8_t* w, int K, int32_t* y, int n0, int n1) {
+  int n = n0;
+  for (; n + 3 < n1; n += 4) {
+    const uint8_t* p = x + n; int32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0, x0 = p[0], x1 = p[1], x2 = p[2], x3;
+    for (int k = 0; k < K; k += 4) {
+      const int32_t w0 = w[k], w1 = w[k + 1], w2 = w[k + 2], w3 = w[k + 3];
+      x3 = p[k + 3]; s0 += x0 * w0; s1 += x1 * w0; s2 += x2 * w0; s3 += x3 * w0;
+      x0 = p[k + 4]; s0 += x1 * w1; s1 += x2 * w1; s2 += x3 * w1; s3 += x0 * w1;
+      x1 = p[k + 5]; s0 += x2 * w2; s1 += x3 * w2; s2 += x0 * w2; s3 += x1 * w2;
+      x2 = p[k + 6]; s0 += x3 * w3; s1 += x0 * w3; s2 += x1 * w3; s3 += x2 * w3;
+    }
+    y[n] = s0; y[n + 1] = s1; y[n + 2] = s2; y[n + 3] = s3;
+  }
+  for (; n < n1; n++) { int32_t s = 0; for (int k = 0; k < K; k++) s += x[n + k] * w[k]; y[n] = s; }
+}
+static void __attribute__((noinline, section(".iram1"))) fir_swar(const uint32_t* xp, const int8_t* w, int K, int32_t* y, int n0, int n1, const uint8_t* x) {
+  int n = n0;
+  for (; n + 3 < n1; n += 4) {
+    const uint32_t* p = xp + n; int32_t s0 = 0, s1 = 0; uint32_t xa = p[0], xb = p[1], xc, xd;
+    for (int k = 0; k < K; k += 2) {
+      const int32_t w0 = w[k], w1 = w[k + 1]; xc = p[k + 2]; xd = p[k + 3];
+      s0 += (int32_t)(xa * w0) + (int32_t)(xb * w1); s1 += (int32_t)(xc * w0) + (int32_t)(xd * w1); xa = xc; xb = xd;
+    }
+    const int32_t a0 = (int16_t)s0, a1 = (int16_t)s1;
+    y[n] = a0; y[n + 1] = (s0 - a0) >> 16; y[n + 2] = a1; y[n + 3] = (s1 - a1) >> 16;
+  }
+  for (; n < n1; n++) { int32_t s = 0; for (int k = 0; k < K; k++) s += x[n + k] * w[k]; y[n] = s; }
+}
+struct FirCpu { int mode; const uint8_t* x; const uint32_t* xp; const int8_t* w; int K; int32_t* y; int n0, n1; volatile int done; int64_t us; };
+static void fir_cpu_run(FirCpu* f) { if (f->mode == 0) fir_plain(f->x, f->w, f->K, f->y, f->n0, f->n1); else fir_swar(f->xp, f->w, f->K, f->y, f->n0, f->n1, f->x); }
+static void fir_cpu_task(void* a) { FirCpu* f = (FirCpu*)a; int64_t t0 = esp_timer_get_time(); fir_cpu_run(f); f->us = esp_timer_get_time() - t0; f->done = 1; vTaskDelete(NULL); }
+// run [n0, n1) on this core and [m, n1) split off to the other core when two == true
+static int64_t fir_cpu(int mode, const uint8_t* x, const uint32_t* xp, const int8_t* w, int K, int32_t* y, int n0, int n1, bool two) {
+  int64_t t0 = esp_timer_get_time();
+  if (!two) { FirCpu f{mode, x, xp, w, K, y, n0, n1, 0, 0}; fir_cpu_run(&f); return esp_timer_get_time() - t0; }
+  const int m = n0 + ((n1 - n0) / 2) / 4 * 4; FirCpu f{mode, x, xp, w, K, y, m, n1, 0, 0};
+  xTaskCreatePinnedToCore(fir_cpu_task, "fir", 4096, &f, 3, NULL, 1 - xPortGetCoreID());
+  FirCpu g{mode, x, xp, w, K, y, n0, m, 0, 0}; fir_cpu_run(&g); while (!f.done) {}
+  return esp_timer_get_time() - t0;
+}
+// accelerator: y[0, nOut) from x[0, nOut + K - 1). s = slot bits (8 / 16 / 24 / 32). Returns false if it does not fit.
+static bool fir_acc(const uint8_t* x, int nOut, const int8_t* w, int K, int s, int32_t* y, bool safe, int64_t* us_core) {
+  const int sb = s / 8, B = K, xlen = nOut + K - 1, nblk = (xlen + B - 1) / B, nslots = B + K - 1;
+  const int ww = (K * s + 31) / 32, yw = (B * s + 31) / 32, hw = (int)mpihw::hw_words(max(ww, yw));
+  if (K * s > 2048 || hw > 64 || sb < 1 || sb > 4) return false;
+  int32_t* ws = (int32_t*)malloc(4 * K); int32_t* acc = (int32_t*)calloc((size_t)nblk * B + K + 2, 4);
+  uint32_t* yb[2] = {(uint32_t*)malloc(4 * (yw + 2)), (uint32_t*)malloc(4 * (yw + 2))}; uint32_t* zb[2] = {(uint32_t*)malloc(4 * (2 * hw + 2)), (uint32_t*)malloc(4 * (2 * hw + 2))};
+  mbedtls_mpi Wm; mbedtls_mpi_init(&Wm); bool ok = ws && acc && yb[0] && yb[1] && zb[0] && zb[1];
+  if (ok) { for (int j = 0; j < K; j++) ws[j] = w[K - 1 - j]; ok = mpi_from_slots(&Wm, ws, K, sb) == 0; }
+  if (ok && !mpihw::acquire()) ok = false;
+  if (ok) {
+    const int sgn = Wm.s, xw = nz_words(Wm.p, Wm.n), rw = min(2 * hw, (nslots * sb + 3) / 4 + 1);
+    auto build = [&](int j, uint32_t* buf) { memset(buf, 0, 4 * (yw + 2)); uint8_t* b = (uint8_t*)buf; for (int i = 0; i < B; i++) { const int idx = j * B + i; if (idx < xlen) b[i * sb] = x[idx]; } };
+    auto unpack = [&](int j, const uint32_t* z) {
+      int32_t* a = acc + (size_t)j * B; const uint8_t* q = (const uint8_t*)z;
+      if (sb == 2) sd_run<2>(q, 0, 0, nslots, a, sgn, 0); else if (sb == 3) sd_run<3>(q, 0, 0, nslots, a, sgn, 0); else if (sb == 4) sd_run<4>(q, 0, 0, nslots, a, sgn, 0); else sd_run<1>(q, 0, 0, nslots, a, sgn, 0);
+    };
+    int64_t t0 = esp_timer_get_time();
+    mpihw::load_x(Wm.p, xw, hw);
+    build(0, yb[0]); int cur = 0;
+    for (int j = 0; j < nblk && ok; j++) {
+      mpihw::load_zy(yb[cur], yw, hw); mpihw::start(hw);
+      if (j > 0) unpack(j - 1, zb[cur ^ 1]);
+      if (j + 1 < nblk) build(j + 1, yb[cur ^ 1]);
+      if (!mpihw::wait()) { ok = false; break; }
+      if (safe) mpihw::read_z(zb[cur], rw); else mpihw::read_z_fast(zb[cur], rw);
+      for (int i = rw; i < 2 * hw + 2; i++) zb[cur][i] = 0;
+      cur ^= 1;
+    }
+    if (ok) unpack(nblk - 1, zb[cur ^ 1]);
+    if (us_core) *us_core = esp_timer_get_time() - t0;
+    mpihw::release();
+    if (ok) for (int n = 0; n < nOut; n++) y[n] = acc[n + K - 1];
+  }
+  mbedtls_mpi_free(&Wm); free(ws); free(acc); free(yb[0]); free(yb[1]); free(zb[0]); free(zb[1]);
+  return ok;
+}
+static void rsa_fir(int ab, int wb, int K, int L) {
+  const int amax = (1 << ab) - 1, wmax = (1 << (wb - 1)) - 1, nOut = L - K + 1;
+  if (K % 4 || K < 8 || nOut < 8) { Serial.println("ERR fir: K must be a multiple of 4, >= 8, L > K"); Serial.println("END"); return; }
+  int s = 0; for (int c : {8, 16, 24, 32}) if ((double)K * amax * wmax < (double)(1u << (c - 1)) && K * c <= 2048) { s = c; break; }
+  const bool swar_ok = (double)K * amax * wmax < 32768.0;
+  uint8_t* x = (uint8_t*)malloc(L + 8); int8_t* w = (int8_t*)malloc(K + 8); uint32_t* xp = (uint32_t*)malloc(4 * (L + 8));
+  int32_t* y0 = (int32_t*)malloc(4 * (nOut + 8)); int32_t* y1 = (int32_t*)malloc(4 * (nOut + 8));
+  if (!x || !w || !xp || !y0 || !y1) { Serial.println("ERR fir: oom"); Serial.println("END"); free(x); free(w); free(xp); free(y0); free(y1); return; }
+  for (int i = 0; i < L; i++) x[i] = rnd() % (amax + 1);
+  for (int k = 0; k < K; k++) w[k] = (int)(rnd() % (2 * wmax + 1)) - wmax;
+  memset(x + L, 0, 8);
+  for (int j = 0; j < L; j++) xp[j] = x[j] | ((uint32_t)x[j + 1] << 16);
+  const double macs = (double)nOut * K; const int R = 3;
+  auto best = [&](const std::function<int64_t()>& f) { int64_t b = 1LL << 60; for (int r = 0; r < R; r++) { int64_t t = f(); if (t < b) b = t; } return b; };
+  const int64_t p1 = best([&] { return fir_cpu(0, x, xp, w, K, y0, 0, nOut, false); });
+  const int64_t p2 = best([&] { return fir_cpu(0, x, xp, w, K, y1, 0, nOut, true); }); const bool p2ok = !memcmp(y0, y1, 4 * nOut);
+  int64_t w1 = 0, w2 = 0; bool wok = false;
+  if (swar_ok) {
+    w1 = best([&] { return fir_cpu(1, x, xp, w, K, y1, 0, nOut, false); }); wok = !memcmp(y0, y1, 4 * nOut);
+    w2 = best([&] { return fir_cpu(1, x, xp, w, K, y1, 0, nOut, true); }); wok = wok && !memcmp(y0, y1, 4 * nOut);
+  }
+  int64_t ta = 0; bool aok = false, afit = s != 0;
+  if (afit) { fir_acc(x, nOut, w, K, s, y1, false, nullptr); aok = true; ta = 1LL << 60;
+    for (int r = 0; r < R; r++) { int64_t t; memset(y1, 0, 4 * nOut); if (!fir_acc(x, nOut, w, K, s, y1, false, &t)) { aok = false; break; } if (t < ta) ta = t; }
+    aok = aok && !memcmp(y0, y1, 4 * nOut); }
+  Serial.printf("FIR a=%d w=%d K=%d L=%d nout=%d macs=%.0f slot_bits=%d plain1_us=%lld plain2_us=%lld plain2_ok=%d swar_ok=%d swar1_us=%lld swar2_us=%lld swar_exact=%d acc_us=%lld acc_exact=%d\n",
+                ab, wb, K, L, nOut, macs, s, (long long)p1, (long long)p2, (int)p2ok, (int)swar_ok, (long long)w1, (long long)w2, (int)wok, (long long)(afit ? ta : 0), (int)aok);
+  Serial.println("END"); free(x); free(w); free(xp); free(y0); free(y1);
+}
+
+
+// FIR_CLIPS: the same 128-tap filter on real audio. The host sends the taps (int8) as one frame, then n clips of L = 16000 samples (4-bit, one per byte).
+// Each clip is filtered in chunks of CH outputs with the plain CPU kernel, the packed CPU kernel (1 and 2 cores) and the accelerator, and every result is
+// compared exactly. The times are wall clock per clip and include the accelerator's weight build and acquire for every chunk (they are not cached).
+// The host checks the accelerator output independently: sum of y, and the sum of y * (n % 251 + 1).
+void rsa_fir_clips(int K, int n, bool (*frame)(uint8_t*, size_t)) {
+  const int L = 16000, nOut = L - K + 1, CH = 3969, s = 16;
+  if (K % 4 || K < 8 || K > 128) { Serial.println("ERR fir_clips: K must be a multiple of 4 in 8..128"); return; }
+  uint8_t* x = (uint8_t*)malloc(L + 16 + 2); int8_t* w = (int8_t*)malloc(K + 8 + 2); uint32_t* xp = (uint32_t*)malloc(4 * (CH + K + 16));
+  int32_t* ya = (int32_t*)malloc(4 * (CH + 8)); int32_t* yb = (int32_t*)malloc(4 * (CH + 8));
+  if (!x || !w || !xp || !ya || !yb) { Serial.println("ERR fir_clips: oom"); free(x); free(w); free(xp); free(ya); free(yb); return; }
+  Serial.println("READY");
+  if (!frame((uint8_t*)w, K)) { Serial.println("ERR fir_clips: filter frame"); free(x); free(w); free(xp); free(ya); free(yb); return; }
+  for (int c = 0; c < n; c++) {
+    if (!frame(x, L)) { Serial.printf("ERR fir_clips: clip %d frame\n", c); break; }
+    memset(x + L, 0, 16);
+    int64_t t_p1 = 0, t_s1 = 0, t_s2 = 0, t_a = 0, sum = 0, sumw = 0; bool ok = true;
+    for (int off = 0; off < nOut; off += CH) {
+      const int m = min(CH, nOut - off); const uint8_t* xs = x + off;
+      t_p1 += fir_cpu(0, xs, nullptr, w, K, yb, 0, m, false);
+      int64_t t0 = esp_timer_get_time();
+      for (int j = 0; j < m + K + 3; j++) xp[j] = xs[j] | ((uint32_t)xs[j + 1] << 16);
+      const int64_t tx = esp_timer_get_time() - t0;
+      memcpy(ya, yb, 4 * m);                                    // yb = reference (plain kernel)
+      t_s1 += tx + fir_cpu(1, xs, xp, w, K, yb, 0, m, false); ok = ok && !memcmp(ya, yb, 4 * m);
+      t_s2 += tx + fir_cpu(1, xs, xp, w, K, yb, 0, m, true);  ok = ok && !memcmp(ya, yb, 4 * m);
+      memset(yb, 0, 4 * m); t0 = esp_timer_get_time();
+      const bool aok = fir_acc(xs, m, w, K, s, yb, false, nullptr);
+      t_a += esp_timer_get_time() - t0; ok = ok && aok && !memcmp(ya, yb, 4 * m);
+      for (int i = 0; i < m; i++) { sum += yb[i]; sumw += (int64_t)yb[i] * ((off + i) % 251 + 1); }
+    }
+    Serial.printf("FC %d plain1_us=%lld swar1_us=%lld swar2_us=%lld acc_us=%lld ok=%d sum=%lld sumw=%lld\n", c, (long long)t_p1, (long long)t_s1, (long long)t_s2, (long long)t_a, (int)ok, (long long)sum, (long long)sumw);
+  }
+  Serial.println("END"); free(x); free(w); free(xp); free(ya); free(yb);
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------
+// Long-filter layer inside a model: conv with 1 input channel, K >= 32 taps, stride 1, no padding, unsigned input, 4-bit weights, average pool after the ReLU.
+// The same output as conv_opt, but the accumulators come from the FIR kernels: CPU (packed lanes, 1 or 2 cores) or the accelerator (FIR_ACC 1).
+// Needs input samples <= 15 and |weights| <= 7, so the K-tap sums fit a 16-bit slot. The input range is checked on every call and the layer falls back
+// to the generic conv if it does not hold.
+static int g_fir_acc = 0;
+bool kws_fir_op(const OpRec& o) {
+  return o.type == OP_CONV && !(o.flags & 1) && o.groups == 1 && o.cin == 1 && o.kh == 1 && o.sh == 1 && o.sw == 1 && o.ph == 0 && o.pw == 0 && !o.in_signed &&
+         o.pool_h == 1 && o.pool_w > 1 && o.kw >= 32 && o.kw <= 128 && o.kw % 4 == 0 && o.r1 > 0 && o.r1 <= 7 && o.ow >= o.pool_w;
+}
+bool rsa_fir_layer(const Model& m, const OpRec& o, const uint8_t* in, uint8_t* out, int kernel) {
+  if (kernel == K_NAIVE || !kws_fir_op(o)) return false;
+  const int K = o.kw, C = o.cout, P = o.pool_w, PW = o.ow / P, need = PW * P, hi = kws_out_hi(o), s = 16;
+  if ((double)K * 15 * o.r1 >= 32768.0) return false;
+  for (int i = 0; i < o.iw; i++) if (in[i] > 15) return false;
+  const bool acc = g_fir_acc != 0, two = kernel == K_CPU2 || kernel == K_HYB;
+  const int CH = max(P, (3840 / P) * P);
+  const Params pr = kws_params(m, o);
+  uint32_t* xp = (uint32_t*)malloc(4 * (CH + K + 16)); int32_t* y = (int32_t*)malloc(4 * (CH + 8)); int32_t* sum = (int32_t*)calloc((size_t)PW * C, 4);
+  bool ok = xp && y && sum;
+  for (int off = 0; ok && off < need; off += CH) {
+    const int n = min(CH, need - off); const uint8_t* xs = in + off;
+    if (!acc) for (int j = 0; j < n + K + 3; j++) xp[j] = xs[j] | ((uint32_t)xs[j + 1] << 16);
+    for (int c = 0; c < C && ok; c++) {
+      const int8_t* w = pr.W + (size_t)c * K;
+      if (acc) ok = fir_acc(xs, n, w, K, s, y, false, nullptr); else fir_cpu(1, xs, xp, w, K, y, 0, n, two);
+      if (!ok) break;
+      for (int i = 0; i < n; i++) sum[(size_t)((off + i) / P) * C + c] += kws_rq(y[i] + pr.B[c], pr.M[c], pr.SH[c], o.relu, 0, 0, hi);
+    }
+  }
+  if (ok) for (int i = 0; i < PW * C; i++) out[i] = (uint8_t)((sum[i] + P / 2) / P);
+  free(xp); free(y); free(sum);
+  return ok;
+}
+
 bool rsa_command(const String& line) {
   MHZ = getCpuFrequencyMhz();
-  char cmd[24] = {0}; int a = -1, b = 8; sscanf(line.c_str(), "%23s %d %d", cmd, &a, &b);
+  char cmd[24] = {0}; int a = -1, b = 8, c = 8, d = -1; sscanf(line.c_str(), "%23s %d %d %d %d", cmd, &a, &b, &c, &d);
   if (!strcmp(cmd, "RSA_HW")) { rsa_hw_test(); return true; }
+  if (!strcmp(cmd, "RSA_FIR")) { rsa_fir(a, b, c, d); return true; }
+  if (!strcmp(cmd, "FIR_ACC")) { g_fir_acc = a > 0; Serial.printf("FIR_ACC %d\nEND\n", g_fir_acc); return true; }
   if (!strcmp(cmd, "SPLIT")) { if (a >= 0 && a < E2E_MAXOPS) h_nr[a] = b; Serial.println("OK"); return true; }
   if (!strcmp(cmd, "SPLIT_RESET")) { for (int i = 0; i < E2E_MAXOPS; i++) h_nr[i] = -1; h_model = -1; Serial.println("OK"); return true; }
   if (!strcmp(cmd, "RSA_OPT")) { g_ropt = a < 0 ? 0 : a; rsa_release(); Serial.printf("OPT %d\nEND\n", g_ropt); return true; }

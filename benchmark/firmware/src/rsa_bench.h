@@ -12,3 +12,6 @@ void rsa_hyb_prepare(const Model& m, int kernel);   // plans the accelerator sha
 bool rsa_hybrid_layer(const Model& m, int li, const uint8_t* in, uint8_t* out, int kernel);   // splits the layer between two cores. false = run it on one core
 void rsa_hyb_fields(int li, int reps, char* buf, size_t n);
 void rsa_release();                    // forgets the cached plans
+void rsa_fir_clips(int K, int n, bool (*frame)(uint8_t*, size_t));   // FIR_CLIPS: long 1-D filter on real clips, needs the serial frame reader from main.cpp
+bool kws_fir_op(const OpRec& o);                                                             // conv that is a long 1-D filter (see rsa_bench.cpp)
+bool rsa_fir_layer(const Model& m, const OpRec& o, const uint8_t* in, uint8_t* out, int kernel);   // runs it on the CPU or (FIR_ACC 1) the accelerator. false = use the generic conv

@@ -255,6 +255,7 @@ void kws_run_op(const Model& m, const OpRec& o, uint8_t* arena, int kernel) {
   const uint8_t* a = arena + m.ten[o.a].off; uint8_t* out = arena + m.ten[o.out].off; Params p = kws_params(m, o);
   switch (o.type) {
     case OP_CONV: case OP_FC:
+      if (o.type == OP_CONV && kernel != K_NAIVE && kws_fir_op(o) && rsa_fir_layer(m, o, a, out, kernel)) break;
       if (kernel == K_RSA && rsa_layer(m, (int)(&o - m.ops), a, out)) break;
       if ((kernel == K_HYB || kernel == K_CPU2) && rsa_hybrid_layer(m, (int)(&o - m.ops), a, out, kernel)) break;
       kws_run_conv_fc(o, p, a, out, kernel >= K_RSA ? K_OPT : kernel); break;

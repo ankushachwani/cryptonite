@@ -39,6 +39,18 @@ static inline void load(const uint32_t* x, uint32_t xw, const uint32_t* y, uint3
   for (i = 0; i < yw; i++) zb[hw + i] = y[i];
   for (; i < hw; i++) zb[hw + i] = 0;
 }
+// Split loaders for the long-filter case: the taps stay in X across many multiplies (the unit leaves X alone), only Y changes.
+static inline void load_x(const uint32_t* x, uint32_t xw, uint32_t hx) {
+  volatile uint32_t* xb = (volatile uint32_t*)RSA_MEM_X_BLOCK_BASE; uint32_t i = 0;
+  for (; i < xw; i++) xb[i] = x[i];
+  for (; i < hx; i++) xb[i] = 0;
+}
+static inline void load_zy(const uint32_t* y, uint32_t yw, uint32_t hw) {
+  volatile uint32_t* zb = (volatile uint32_t*)RSA_MEM_Z_BLOCK_BASE; uint32_t i;
+  for (i = 0; i < hw; i++) zb[i] = 0;
+  for (i = 0; i < yw; i++) zb[hw + i] = y[i];
+  for (; i < hw; i++) zb[hw + i] = 0;
+}
 static inline void start(uint32_t hw) {
   DPORT_REG_WRITE(RSA_M_DASH_REG, 0);
   DPORT_REG_WRITE(RSA_MULT_MODE_REG, ((hw * 2) / 16) + 7);       // 512-bit blocks in the result, plus 7

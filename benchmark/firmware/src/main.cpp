@@ -2,7 +2,8 @@
 //   PING | INFO
 //   BENCH <model> <kernel> <reps> <ram>  (then 1 input frame)    timed inference, per-op times
 //   RUN <model> <kernel> <n>             (then n input frames)   one result line per clip, used for the bit-exact check
-//   RSA_OPT | RSA_HW | SPLIT | SPLIT_RESET                       see rsa_bench.cpp
+//   FIR_CLIPS <taps> <n>                 (taps frame, n clip frames) long 1-D filter on real clips, one result line per clip
+//   RSA_OPT | RSA_HW | RSA_FIR | SPLIT | SPLIT_RESET             see rsa_bench.cpp
 // kernel: 0 naive CPU, 1 optimized CPU, 2 RSA, 3 accelerator + CPU on two cores, 4 CPU on two cores
 // Input frame: 0xA5 0x5A, n_in int8 bytes, CRC16-CCITT (big endian).
 #include <Arduino.h>
@@ -63,7 +64,7 @@ static void cmd_bench(int mi, int kernel, int reps, int ram) {
   if (kernel == K_RSA) Serial.printf("PLAN ms=%.1f\n", rsa_prepare(m));
   if (kernel == K_HYB || kernel == K_CPU2) { rsa_hyb_prepare(m, kernel); Serial.println("PLAN ms=0"); }
   Serial.printf("READY %u\n", m.h->in_n);
-  static int8_t in[5000];
+  static int8_t in[16400];
   if (!readFrame((uint8_t*)in, m.h->in_n)) { Serial.println("ERR frame"); free_arena(); return; }
   static uint64_t opc[80]; memset(opc, 0, sizeof opc);
   kws_infer(m, kernel, in, g_arena, nullptr);                  // warm-up (fills flash cache with the weights that fit)
@@ -94,7 +95,7 @@ static void cmd_run(int mi, int kernel, int n) {
   if (kernel == K_RSA) Serial.printf("PLAN ms=%.1f\n", rsa_prepare(m));
   if (kernel == K_HYB || kernel == K_CPU2) { rsa_hyb_prepare(m, kernel); Serial.println("PLAN ms=0"); }
   Serial.printf("READY %u\n", m.h->in_n);
-  static int8_t in[5000];
+  static int8_t in[16400];
   for (int i = 0; i < n; i++) {
     bool ok = false;
     for (int tries = 0; tries < 3 && !ok; tries++) { ok = readFrame((uint8_t*)in, m.h->in_n); if (!ok) { Serial.printf("R %d BAD\n", i); } }
@@ -123,6 +124,7 @@ void loop() {
   else if (!strcmp(cmd, "INFO")) cmd_info();
   else if (!strcmp(cmd, "BENCH")) cmd_bench(a, b, c, d);
   else if (!strcmp(cmd, "RUN")) cmd_run(a, b, c);
+  else if (!strcmp(cmd, "FIR_CLIPS")) rsa_fir_clips(a, b, [](uint8_t* buf, size_t n) { return readFrame(buf, n); });
   else if (rsa_command(l)) {}
   else Serial.printf("ERR unknown '%s'\n", l.c_str());
 }
