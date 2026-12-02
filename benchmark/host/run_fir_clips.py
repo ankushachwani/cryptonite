@@ -1,4 +1,4 @@
-"""Long 1-D filter on real test clips (run ON THE PI, repo root, after flashing the firmware):
+"""Long 1-D filter on real test clips (run on the host the ESP32 is plugged into, from the repo root, after flashing the firmware):
     python3 benchmark/host/run_fir_clips.py [--clips 240] [--taps 128]
 Filter: windowed-sinc band-pass 300-3400 Hz at 16 kHz, taps rounded to 4-bit signed (-7..7). Audio: the 240 board-subset clips of the official test set,
 16000 samples each, quantized to 4 bits unsigned (0..15). Every accelerator output is checked on the board against the CPU kernels and here against numpy.

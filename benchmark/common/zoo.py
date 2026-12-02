@@ -1,5 +1,4 @@
-"""Model zoo definitions (copied verbatim from kws/train_kws.py so this package can import them without
-running the training script) plus front-end constants and the label set."""
+"""The ten keyword-spotting models (PyTorch definitions), the MFCC front-end constants and the label set."""
 import math
 import torch, torch.nn as nn, torch.nn.functional as F
 

@@ -1,5 +1,5 @@
 """CPU baseline on the board: latency, per-layer time, and bit-exact accuracy on the 240-clip subset.
-Run on the Pi from the repo root:
+Run on the host the ESP32 is plugged into, from the repo root:
 
     python3 benchmark/host/run_cpu.py                 # everything
     python3 benchmark/host/run_cpu.py --models s,m --skip-accuracy

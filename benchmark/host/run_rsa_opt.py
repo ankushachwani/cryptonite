@@ -1,4 +1,4 @@
-"""Runs the RSA path with each optimization switched on, on all ten models (firmware kernel 2 + RSA_OPT). Run on the Pi from the repo root:
+"""Runs the RSA path with each optimization switched on, on all ten models (firmware kernel 2 + RSA_OPT). Run on the host the ESP32 is plugged into, from the repo root:
 
     python3 benchmark/host/run_rsa_opt.py                                 # int8 models, masks 0,1,8,24
     python3 benchmark/host/run_rsa_opt.py --models s,tc8 --masks 0,24 --resume
@@ -74,6 +74,8 @@ for mask in [int(m) for m in args.masks.split(',')]:
         for l in ls[1:]:
             o = kv(l); o.update(model=key, mask=mask, op=int(l.split()[1])); lay.append(o)
         rl = [o for o in lay if o.get('rsa') == 1]
+        fb = sum(1 for o in rl if o.get('nmul') == 0)          # planned for the accelerator but ran on the CPU (allocation failed)
+        if fb: print('WARNING %s mask %d: %d accelerator layers fell back to the CPU' % (key, mask, fb), flush=True)
         tot = {f: sum(o.get(f, 0) for o in rl) for f in ('xpack_us', 'wbuild_us', 'mul_us', 'unpack_us', 'epi_us', 'nmul')}
         base = cpu_opt.get(key)
         append(LAT, [dict(model=key, mask=mask, reps=b['reps'], macs=b['macs'], mean_us=b['mean_us'], std_us=b['std_us'], plan_ms=plan_ms, layers_rsa=len(rl),

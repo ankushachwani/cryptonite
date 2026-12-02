@@ -3,6 +3,7 @@ numpy
 pandas
 matplotlib
 pyserial        # benchmark/host/*: serial driver, runs on the machine the ESP32 is plugged into
-# model training / int8 export only (Colab or a workstation):
+# input building, model training and export only:
+scipy           # benchmark/inputs_tools/build_inputs.py reads the wav files with scipy.io
 torch
 torchaudio

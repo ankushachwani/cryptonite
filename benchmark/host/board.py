@@ -1,8 +1,8 @@
-"""Serial driver for the benchmark firmware (runs on the machine the ESP32 is plugged into, i.e. the Pi)."""
-import sys, time, struct
+"""Serial driver for the benchmark firmware (runs on the host the ESP32 is plugged into)."""
+import os, sys, time, struct
 import serial
 
-PORT = '/dev/ttyUSB0'
+PORT = os.environ.get('ESP32_PORT', '/dev/ttyUSB0')
 
 def crc16(b):
     c = 0xFFFF

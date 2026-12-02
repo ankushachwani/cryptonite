@@ -1,6 +1,6 @@
 // Direct driver for the ESP32 RSA/MPI multiplier, skipping mbedtls.
 // Same register sequence as esp_mpi_mul_mpi_hw_op in ESP-IDF v4.4 (components/mbedtls/port/esp32/bignum.c), with three changes:
-//   - the unit is enabled once per layer instead of once per multiply. That per-call lock/clock/power-down work is the ~19us I wanted gone
+//   - the unit is enabled once per layer instead of once per multiply. That per-call lock/clock/power-down work is the ~19us we wanted gone
 //   - operands are plain little-endian word arrays, no mbedtls_mpi bookkeeping
 //   - start() returns right away so the CPU can do other work while the multiply runs (overlap). wait() polls for done
 // Only one core can use the unit between acquire() and release().

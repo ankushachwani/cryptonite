@@ -4,6 +4,8 @@
 //   RUN <model> <kernel> <n>             (then n input frames)   one result line per clip, used for the bit-exact check
 //   FIR_CLIPS <taps> <n>                 (taps frame, n clip frames) long 1-D filter on real clips, one result line per clip
 //   RSA_OPT | RSA_HW | RSA_FIR | SPLIT | SPLIT_RESET             see rsa_bench.cpp
+//   ENERGY_ON | ENERGY_ON_MODELS | ENERGY_ON_MFCC | ENERGY_OFF | ENERGY_DRY | ENERGY_DRY_MODELS | ENERGY_DRY_MFCC | ENERGY_REPORT
+//                                                                energy mode, see rsa_bench.cpp
 // kernel: 0 naive CPU, 1 optimized CPU, 2 RSA, 3 accelerator + CPU on two cores, 4 CPU on two cores
 // Input frame: 0xA5 0x5A, n_in int8 bytes, CRC16-CCITT (big endian).
 #include <Arduino.h>
@@ -111,9 +113,13 @@ static void cmd_run(int mi, int kernel, int n) {
 }
 
 void setup() {
-  Serial.setRxBufferSize(16384);
+  // receive buffer: readFrame() drains the UART as bytes arrive, so the buffer need not hold a whole 16000-byte raw clip. It was 16 KB, and
+  // that left DS-CNN-L's 1x1 layers without a 47 KB block next to their 69 KB arena: the RSA path quietly ran them on the CPU
+  // (rsa_layer() falls back when run_packed() can't allocate; the OP lines show rsa=1 nmul=0, and the host scripts now flag it).
+  Serial.setRxBufferSize(4608);
   Serial.begin(BAUD); Serial.setTimeout(2000); delay(300);
   Serial.println("\nREADY kws-bench v1");
+  rsa_energy_boot();                                           // returns at once unless ENERGY_ON was sent earlier
 }
 
 void loop() {

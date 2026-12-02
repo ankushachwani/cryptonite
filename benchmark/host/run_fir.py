@@ -1,4 +1,4 @@
-"""Long dense 1-D filters on the board (run ON THE PI, repo root): CPU plain / CPU packed-lane / accelerator, bit-exact against the plain kernel.
+"""Long dense 1-D filters on the board (run on the host the ESP32 is plugged into, from the repo root): CPU plain / CPU packed-lane / accelerator, bit-exact against the plain kernel.
     python3 benchmark/host/run_fir.py
 Writes results/raw/fir.csv, one row per configuration.
 """

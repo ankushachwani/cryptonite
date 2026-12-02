@@ -1,4 +1,4 @@
-"""Two cores on the board. Run on the Pi from the repo root:
+"""Two cores on the board. Run on the host the ESP32 is plugged into, from the repo root:
     python3 benchmark/host/run_hybrid.py [--models s,tc8] [--rounds 3]
 
 For each model it runs:
@@ -8,7 +8,8 @@ For each model it runs:
 
 The split starts from the single-core layer times in results/raw, then gets re-balanced after each round from how long each side took.
 Every cpu2 and hyb run is also checked bit for bit against the numpy simulation.
-Writes results/raw/hybrid_latency.csv and hybrid_layers.csv
+Writes results/raw/hybrid_latency.csv and hybrid_layers.csv, and the split each model ran with in its last round to hybrid_split.json
+(the energy mode builds it into the firmware: benchmark/host/make_energy_header.py)
 """
 import argparse, csv, json, os, sys
 import numpy as np
@@ -90,6 +91,7 @@ def check(key, kernel, split):
     return int(np.array_equal(acc, sim['acc'][ids[0]]))
 
 
+SPLITS = {}
 for key in names:
     t_cpu1, lay1 = run(key, 1, {}, 'cpu1')
     ops = [o for o in lay1 if o.get('type') in ('conv', 'fc') and o.get('dw') == 0]
@@ -102,6 +104,8 @@ for key in names:
         tr = float(r['us']) if r is not None and r.get('rsa') in ('1', '1.0') else 1e12
         split[o['op']] = int(round(cout * (tc / (tc + tr)) / 2) * 2)
     for rd in range(args.rounds + 1):
+        SPLITS[key] = {str(k): v for k, v in split.items()}
+        json.dump(SPLITS, open(os.path.join(RAW, 'hybrid_split.json'), 'w'), indent=1)
         th, layh = run(key, 3, split, 'hyb%d' % rd); okh = check(key, 3, split)
         append(LAT, [dict(model=key, kernel='hyb', round=rd, mean_us=th, bit_exact=okh)]); append(LAY, layh)
         print('%-8s cpu1 %9.1f ms | cpu2 %9.1f ms (%.2fx) | hybrid r%d %9.1f ms (%.2fx vs cpu1, %.2fx vs cpu2) bit-exact cpu2=%d hyb=%d' % (
