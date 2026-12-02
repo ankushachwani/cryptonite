@@ -46,6 +46,42 @@ class RawNet(nn.Module):
         return s.body(y.transpose(1, 2).unsqueeze(1))    # (B, 1, T, C): the same shape the MFCC features have
 
 
+@torch.no_grad()
+def equalize_filters(model, Xq, cap=64.0, n=100):
+    """Per-filter gain equalization, done once before export. All filters share one 8-bit scale at their pooled output, and the firmware
+    requantizes every sample to that grid BEFORE the average pool and rounds the average. A filter whose output is much smaller than
+    the loudest one lands on a few integer levels, and the BatchNorm after it magnifies that error.
+    ReLU and the average pool commute with a positive scale, so filter c (weights and bias) can be multiplied by a_c > 0 and its BatchNorm
+    statistics adjusted to match (eps included): the float model is unchanged. The 4-bit filter weights do not change (their per-filter
+    scale absorbs a_c), nor does any layer shape.
+    a_c is picked per filter from 1..cap to minimize that filter's error after requant -> pool -> rounding, relative to its own spread
+    (what the BatchNorm sees), with the shared scale set by the loudest filter. Too large a gain clips the pre-pool peaks, too small
+    loses resolution. Xq: 4-bit clips (calibration clips, never the eval set). Returns the gains."""
+    import numpy as np
+    w, _ = fake_q4(model.fir.weight); x = torch.as_tensor(Xq[:n], dtype=torch.float32)
+    y = F.relu(model.filt(x / QSCALE, w, model.fir.bias)[:, :, :model.T * model.pool]).double()        # (n, C, T*pool)
+    pooled = F.avg_pool1d(y, model.pool)
+    S = float(pooled.max()) / 255.0                                                                       # shared scale: loudest filter fills the grid
+    grid = np.unique(np.concatenate([[1.0], np.geomspace(1.0, cap, 25)]))
+    a = torch.ones(model.C, dtype=torch.float32)
+    for c in range(model.C):
+        yc, pc = y[:, c], pooled[:, c]; sd = float(pc.std())
+        if sd == 0: continue                                                                              # dead filter: leave it
+        best = None
+        for g in grid:
+            q = torch.clamp(torch.round(yc * g / S), 0, 255)
+            pq = torch.round(F.avg_pool1d(q.unsqueeze(1), model.pool).squeeze(1)) * S / g
+            e = float(((pq - pc) ** 2).mean()) / sd ** 2
+            if best is None or e < best[0] - 1e-12: best = (e, g)
+        a[c] = best[1]
+    eps = model.bn.eps
+    # store the weights exactly on their 4-bit grid before scaling: otherwise float32 rounding of w * a can move a weight across a
+    # rounding boundary, and the 4-bit integers the export writes would no longer be the ones the model was trained with
+    model.fir.weight.copy_(w.detach() * a.view(-1, 1, 1)); model.fir.bias.mul_(a); model.bn.running_mean.mul_(a)
+    model.bn.running_var.copy_(a ** 2 * (model.bn.running_var + eps) - eps)                               # (a x - a m) / sqrt(a^2 (v + eps)) = unchanged
+    return a
+
+
 def RawTC(): return RawNet('tc8')                        # TC-ResNet8 body (the first one built)
 
 

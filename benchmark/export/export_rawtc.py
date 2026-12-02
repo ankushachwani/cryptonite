@@ -1,6 +1,7 @@
 """Quantizes trained long-filter models (benchmark/train/train_rawtc.py) and writes what the board needs, as the model variant "raw".
 
   python3 benchmark/export/export_rawtc.py --data <dir with test/ extracted> --keys tc8,s [--ckpt-dir <dir with raw_<key>.pt>]
+  python3 benchmark/export/export_rawtc.py --data <dir> --equalize --variant raw_eq     (per-filter gain equalization, same checkpoints)
 
 Per model:
  * float IR, checked against the PyTorch model
@@ -16,15 +17,17 @@ sys.path.insert(0, os.path.join(ROOT, 'benchmark')); sys.path.insert(0, HERE); s
 import qmodel as Q
 from common.rawfront import to_q4, L
 from common.zoo import ZOO, ORDER, DNN, TCResNet, DSCNN, ResKWS
-from rawtc import RawNet, QSCALE
+from rawtc import RawNet, QSCALE, equalize_filters
 
 p = argparse.ArgumentParser(); p.add_argument('--data', required=True); p.add_argument('--keys', default='all')
 p.add_argument('--pct', type=float, default=None, help='fixed percentile clip for activation scales; default = MSE-optimal clip per tensor')
-p.add_argument('--ckpt-dir', default=os.path.join(ROOT, 'benchmark', 'train')); args = p.parse_args()
+p.add_argument('--ckpt-dir', default=os.path.join(ROOT, 'benchmark', 'train'))
+p.add_argument('--variant', default='raw', help='output folder under variants/')
+p.add_argument('--equalize', action='store_true', help='per-filter gain equalization before quantizing (rawtc.equalize_filters), on the calib clips'); args = p.parse_args()
 keys = ORDER if args.keys == 'all' else args.keys.split(',')
 rows = list(csv.DictReader(open(os.path.join(ROOT, 'inputs', 'manifest.csv'))))
 y = np.array([int(r['label']) for r in rows]); role = np.array([r['role'] for r in rows]); board = np.array([int(r['board_subset']) for r in rows]); ev, ca = role == 'eval', role == 'calib'
-VAR = os.path.join(HERE, 'variants', 'raw'); os.makedirs(VAR, exist_ok=True)
+VAR = os.path.join(HERE, 'variants', args.variant); os.makedirs(VAR, exist_ok=True)
 
 
 def read(path):
@@ -73,6 +76,8 @@ def add_body(net, body, src):
 
 def export(key):
     t00 = time.time(); model = RawNet(key); ck = torch.load(os.path.join(args.ckpt_dir, 'raw_%s.pt' % key), map_location='cpu'); model.load_state_dict(ck['model']); model.eval()
+    if args.equalize:
+        gains = equalize_filters(model, Xq[ca]); print('%s: filter gains min %.2f median %.2f max %.2f' % (key, gains.min(), gains.median(), gains.max()), flush=True)
     net = Q.Net(1, L, 1); net.name = key; net.t[0].signed = False
     w = model.fir.weight.detach().double(); sc = (w.abs().amax(dim=(1, 2)).clamp_min(1e-8) / 7.0)                  # per-filter 4-bit grid, same as training
     wint = torch.clamp(torch.round(w / sc.view(-1, 1, 1)), -7, 7); assert wint.abs().max() <= 7
@@ -102,9 +107,9 @@ def export(key):
     with torch.no_grad(): fp = np.concatenate([m2(torch.from_numpy(Xq[i:i + 200].astype(np.float32)).to(dev)).argmax(1).cpu().numpy() for i in range(0, len(Xq), 200)])
     info = Q.write_blob(net, qops, os.path.join(VAR, key + '.bin'), key, 1.0)
     base = os.path.join(HERE, 'artifacts', key + '.json'); b = json.load(open(base)) if os.path.exists(base) else {}
-    res = dict(key=key, label=ZOO[key][2] + ' + long filters', variant='raw', n_eval=int(ev.sum()), s_in=1.0, fp32_acc=float((fp[ev] == y[ev]).mean()), int8_acc=float((pred[ev] == y[ev]).mean()),
+    res = dict(key=key, label=ZOO[key][2] + ' + long filters', variant=args.variant, n_eval=int(ev.sum()), s_in=1.0, fp32_acc=float((fp[ev] == y[ev]).mean()), int8_acc=float((pred[ev] == y[ev]).mean()),
                int8_vs_fp32_agree=float((pred[ev] == fp[ev]).mean()), all4890_acc=float((pred == y).mean()), val_acc=ck.get('val'), mfcc_int8_acc=b.get('int8_acc'), mfcc_fp32_acc=b.get('fp32_acc'),
-               filters=model.C, taps=model.K, pool=model.pool, **info,
+               filters=model.C, taps=model.K, pool=model.pool, equalized=bool(args.equalize), **info,
                ops=[dict(i=i, type=Q.OPNAME[d['type']], tag=d['tag'], macs=int(n), k=int(k)) for i, (d, (n, k)) in enumerate(zip(qops, Q._macs(net, qops)))])
     json.dump(res, open(os.path.join(VAR, key + '.json'), 'w'), indent=1); np.savez_compressed(os.path.join(VAR, key + '_sim.npz'), acc=accs, pred=pred, fp32_pred=fp)
     print('%-8s fp32 %.2f%%  int %.2f%%  agree %.2f%%  (eval clips %d)  macs %.1fM  weights %.1fKB  arena %.1fKB  blob %.1fKB  [%.0fs]' % (

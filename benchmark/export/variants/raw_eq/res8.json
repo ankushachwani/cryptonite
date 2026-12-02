@@ -1,0 +1,137 @@
+{
+ "key": "res8",
+ "label": "res8 + long filters",
+ "variant": "raw_eq",
+ "n_eval": 3690,
+ "s_in": 1.0,
+ "fp32_acc": 0.8967479674796748,
+ "int8_acc": 0.8821138211382114,
+ "int8_vs_fp32_agree": 0.9420054200542005,
+ "all4890_acc": 0.8807770961145194,
+ "val_acc": 0.9308795206505457,
+ "mfcc_int8_acc": 0.9441734417344173,
+ "mfcc_fp32_acc": 0.9523035230352304,
+ "filters": 40,
+ "taps": 128,
+ "pool": 160,
+ "equalized": true,
+ "arena_bytes": 46080,
+ "blob_bytes": 122712,
+ "macs": 116734860,
+ "weights": 115415,
+ "n_ops": 16,
+ "ops": [
+  {
+   "i": 0,
+   "type": "conv",
+   "tag": "fir",
+   "macs": 81100800,
+   "k": 128
+  },
+  {
+   "i": 1,
+   "type": "affine",
+   "tag": "bn_fir",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 2,
+   "type": "conv",
+   "tag": "conv0+pool",
+   "macs": 1516320,
+   "k": 9
+  },
+  {
+   "i": 3,
+   "type": "conv",
+   "tag": "conv1",
+   "macs": 5686200,
+   "k": 405
+  },
+  {
+   "i": 4,
+   "type": "conv",
+   "tag": "conv2",
+   "macs": 5686200,
+   "k": 405
+  },
+  {
+   "i": 5,
+   "type": "add",
+   "tag": "res2",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 6,
+   "type": "affine",
+   "tag": "bn2",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 7,
+   "type": "conv",
+   "tag": "conv3",
+   "macs": 5686200,
+   "k": 405
+  },
+  {
+   "i": 8,
+   "type": "conv",
+   "tag": "conv4",
+   "macs": 5686200,
+   "k": 405
+  },
+  {
+   "i": 9,
+   "type": "add",
+   "tag": "res4",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 10,
+   "type": "affine",
+   "tag": "bn4",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 11,
+   "type": "conv",
+   "tag": "conv5",
+   "macs": 5686200,
+   "k": 405
+  },
+  {
+   "i": 12,
+   "type": "conv",
+   "tag": "conv6",
+   "macs": 5686200,
+   "k": 405
+  },
+  {
+   "i": 13,
+   "type": "add",
+   "tag": "res6",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 14,
+   "type": "affine",
+   "tag": "bn6",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 15,
+   "type": "gapfc",
+   "tag": "head",
+   "macs": 540,
+   "k": 45
+  }
+ ]
+}

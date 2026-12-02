@@ -1,7 +1,7 @@
 """Quantise every model in the zoo to int8, verify the IR against the PyTorch model, measure int8 accuracy on the
 held-out eval clips with the bit-exact numpy executor, and write firmware/models/<key>.bin + artifacts/<key>.json.
 
-  PYTHONPATH=.cache/pylib:benchmark python benchmark/export/export_all.py [--models s,res8] [--pct 99.99]
+  python3 benchmark/export/export_all.py [--models s,res8] [--pct 99.99]
 """
 import argparse, json, os, sys, time
 import numpy as np, torch

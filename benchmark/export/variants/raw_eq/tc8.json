@@ -1,0 +1,137 @@
+{
+ "key": "tc8",
+ "label": "TC-ResNet8 + long filters",
+ "variant": "raw_eq",
+ "n_eval": 3690,
+ "s_in": 1.0,
+ "fp32_acc": 0.9051490514905149,
+ "int8_acc": 0.8983739837398373,
+ "int8_vs_fp32_agree": 0.9639566395663957,
+ "all4890_acc": 0.9,
+ "val_acc": 0.9227476995506099,
+ "mfcc_int8_acc": 0.9517615176151761,
+ "mfcc_fp32_acc": 0.9509485094850949,
+ "filters": 40,
+ "taps": 128,
+ "pool": 160,
+ "equalized": true,
+ "arena_bytes": 19960,
+ "blob_bytes": 75768,
+ "macs": 82634304,
+ "weights": 69632,
+ "n_ops": 16,
+ "ops": [
+  {
+   "i": 0,
+   "type": "conv",
+   "tag": "fir",
+   "macs": 81100800,
+   "k": 128
+  },
+  {
+   "i": 1,
+   "type": "affine",
+   "tag": "bn_fir",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 2,
+   "type": "conv",
+   "tag": "conv0",
+   "macs": 190080,
+   "k": 120
+  },
+  {
+   "i": 3,
+   "type": "conv",
+   "tag": "b0.sc",
+   "macs": 19200,
+   "k": 16
+  },
+  {
+   "i": 4,
+   "type": "conv",
+   "tag": "b0.c1",
+   "macs": 172800,
+   "k": 144
+  },
+  {
+   "i": 5,
+   "type": "conv",
+   "tag": "b0.c2",
+   "macs": 259200,
+   "k": 216
+  },
+  {
+   "i": 6,
+   "type": "add",
+   "tag": "b0.add",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 7,
+   "type": "conv",
+   "tag": "b1.sc",
+   "macs": 19200,
+   "k": 24
+  },
+  {
+   "i": 8,
+   "type": "conv",
+   "tag": "b1.c1",
+   "macs": 172800,
+   "k": 216
+  },
+  {
+   "i": 9,
+   "type": "conv",
+   "tag": "b1.c2",
+   "macs": 230400,
+   "k": 288
+  },
+  {
+   "i": 10,
+   "type": "add",
+   "tag": "b1.add",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 11,
+   "type": "conv",
+   "tag": "b2.sc",
+   "macs": 19968,
+   "k": 32
+  },
+  {
+   "i": 12,
+   "type": "conv",
+   "tag": "b2.c1",
+   "macs": 179712,
+   "k": 288
+  },
+  {
+   "i": 13,
+   "type": "conv",
+   "tag": "b2.c2",
+   "macs": 269568,
+   "k": 432
+  },
+  {
+   "i": 14,
+   "type": "add",
+   "tag": "b2.add",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 15,
+   "type": "gapfc",
+   "tag": "head",
+   "macs": 576,
+   "k": 48
+  }
+ ]
+}

@@ -1,0 +1,123 @@
+{
+ "key": "l",
+ "label": "DS-CNN-L + long filters",
+ "variant": "raw_noeq",
+ "n_eval": 3690,
+ "s_in": 1.0,
+ "fp32_acc": 0.9065040650406504,
+ "int8_acc": 0.8669376693766938,
+ "int8_vs_fp32_agree": 0.9132791327913279,
+ "all4890_acc": 0.8678936605316974,
+ "val_acc": 0.9289535630216135,
+ "mfcc_int8_acc": 0.948780487804878,
+ "mfcc_fp32_acc": 0.9490514905149051,
+ "filters": 10,
+ "taps": 128,
+ "pool": 320,
+ "equalized": false,
+ "arena_bytes": 69492,
+ "blob_bytes": 438676,
+ "macs": 70616212,
+ "weights": 408932,
+ "n_ops": 14,
+ "ops": [
+  {
+   "i": 0,
+   "type": "conv",
+   "tag": "fir",
+   "macs": 20070400,
+   "k": 128
+  },
+  {
+   "i": 1,
+   "type": "affine",
+   "tag": "bn_fir",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 2,
+   "type": "conv",
+   "tag": "conv0",
+   "macs": 1380000,
+   "k": 40
+  },
+  {
+   "i": 3,
+   "type": "conv",
+   "tag": "dw0",
+   "macs": 310500,
+   "k": 9
+  },
+  {
+   "i": 4,
+   "type": "conv",
+   "tag": "pw0",
+   "macs": 9522000,
+   "k": 276
+  },
+  {
+   "i": 5,
+   "type": "conv",
+   "tag": "dw1",
+   "macs": 310500,
+   "k": 9
+  },
+  {
+   "i": 6,
+   "type": "conv",
+   "tag": "pw1",
+   "macs": 9522000,
+   "k": 276
+  },
+  {
+   "i": 7,
+   "type": "conv",
+   "tag": "dw2",
+   "macs": 310500,
+   "k": 9
+  },
+  {
+   "i": 8,
+   "type": "conv",
+   "tag": "pw2",
+   "macs": 9522000,
+   "k": 276
+  },
+  {
+   "i": 9,
+   "type": "conv",
+   "tag": "dw3",
+   "macs": 310500,
+   "k": 9
+  },
+  {
+   "i": 10,
+   "type": "conv",
+   "tag": "pw3",
+   "macs": 9522000,
+   "k": 276
+  },
+  {
+   "i": 11,
+   "type": "conv",
+   "tag": "dw4",
+   "macs": 310500,
+   "k": 9
+  },
+  {
+   "i": 12,
+   "type": "conv",
+   "tag": "pw4",
+   "macs": 9522000,
+   "k": 276
+  },
+  {
+   "i": 13,
+   "type": "gapfc",
+   "tag": "head",
+   "macs": 3312,
+   "k": 276
+  }
+ ]
+}

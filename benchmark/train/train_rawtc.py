@@ -6,6 +6,9 @@ calib/eval split (inputs/manifest.csv) as the other models.
 Training data: the 10 keywords + 'unknown' (the other 25 words) from the train split (clips not in validation_list/testing_list) + generated silence.
 Augmentation: random time shift (+-100 ms) and background noise. Each clip is then peak-normalized and quantized to 4 bits (common/rawfront.py is
 the same step the host applies to test clips). Writes benchmark/train/rawtc.pt (best validation epoch).
+
+Fine-tuning with distillation (same data, augmentation and validation-only model selection):
+  --init raw_s.pt --teachers res15p:raw_res15p.pt,tc14_15:raw_tc14_15.pt,res26n:raw_res26n.pt --epochs 40 --lr 3e-4
 """
 import argparse, csv, glob, os, sys, time, wave
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F
@@ -20,6 +23,11 @@ p.add_argument('--data', required=True); p.add_argument('--key', default='tc8');
 p.add_argument('--lr', type=float, default=1e-3); p.add_argument('--n_unknown', type=int, default=4000); p.add_argument('--n_silence', type=int, default=3000)
 p.add_argument('--pool_unknown', type=int, default=15000); p.add_argument('--minutes', type=float, default=0, help='stop after this many minutes (0 = no limit)')
 p.add_argument('--out', default=os.path.join(HERE, 'rawtc.pt')); p.add_argument('--cache', default='')
+p.add_argument('--init', default='', help='fine-tune: start from this checkpoint instead of random weights')
+p.add_argument('--teachers', default='', help='distillation: comma-separated checkpoints of trained long-filter models, key:path (e.g. res15p:raw_res15p.pt); '
+               'their averaged softened outputs on the same augmented batch are the soft targets')
+p.add_argument('--kd_alpha', type=float, default=0.5, help='weight of the hard-label loss; 1 - alpha goes to the distillation loss')
+p.add_argument('--kd_T', type=float, default=4.0, help='distillation temperature')
 args = p.parse_args()
 dev = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'
 print('device', dev, flush=True)
@@ -93,7 +101,14 @@ def evaluate(model, X, y, bs=256):
 
 
 model = RawNet(args.key).to(dev)
-opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
+if args.init:
+    model.load_state_dict(torch.load(args.init, map_location='cpu')['model']); print('initialized from', args.init, flush=True)
+teachers = []
+for spec in filter(None, args.teachers.split(',')):
+    tk, tp = spec.split(':', 1); t = RawNet(tk); t.load_state_dict(torch.load(tp, map_location='cpu')['model']); t.to(dev).eval()
+    for q in t.parameters(): q.requires_grad_(False)
+    teachers.append(t); print('teacher', tk, tp, flush=True)
+opt =torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
 steps_per_epoch = (len(Xk) + args.n_unknown + args.n_silence) // args.bs
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.epochs * steps_per_epoch, pct_start=0.15)
 g = torch.Generator().manual_seed(0)
@@ -102,6 +117,9 @@ Xs_val = np.stack([(noise[i % len(noise)][o:o + L].astype(np.float64) * s).astyp
                    for i, (o, s) in enumerate(zip(np.random.RandomState(5).randint(0, 90000, 400), np.random.RandomState(6).uniform(0, 1, 400)))])
 Xv_all = np.concatenate([Xv, Xs_val]); yv_all = np.concatenate([yv, np.zeros(len(Xs_val), np.int64)])
 best, t_start = 0.0, time.time()
+if args.init:                                         # the starting point competes too: fine-tuning only replaces it if validation improves
+    best = evaluate(model, Xv_all, yv_all); torch.save(dict(model=model.state_dict(), val=best, epoch=0), args.out)
+    print('epoch  0  (initial)  val %.2f%%' % (100 * best), flush=True)
 for ep in range(args.epochs):
     model.train(); t0 = time.time()
     iu = np.random.choice(len(Xu), args.n_unknown, replace=False)
@@ -115,7 +133,11 @@ for ep in range(args.epochs):
         nb = noise_batch(n, g); vol = torch.rand(n, device=dev) * 0.1 * (torch.rand(n, device=dev) < 0.8)
         sil = yb == 0; vol = torch.where(sil, torch.rand(n, device=dev) ** 2, vol)                       # silence = noise at random levels
         xb = xb + nb * vol.unsqueeze(1)
-        loss = F.cross_entropy(model(quant(xb)), yb)
+        qb = quant(xb); out = model(qb); loss = F.cross_entropy(out, yb)
+        if teachers:
+            with torch.no_grad(): pt = torch.stack([F.softmax(t(qb) / args.kd_T, 1) for t in teachers]).mean(0)
+            kd = F.kl_div(F.log_softmax(out / args.kd_T, 1), pt, reduction='batchmean') * args.kd_T ** 2
+            loss = args.kd_alpha * loss + (1 - args.kd_alpha) * kd
         opt.zero_grad(); loss.backward(); opt.step(); sched.step(); tot += loss.item() * n; cnt += n
     acc = evaluate(model, Xv_all, yv_all)
     print('epoch %2d  loss %.3f  val %.2f%%  %.0fs' % (ep + 1, tot / cnt, 100 * acc, time.time() - t0), flush=True)

@@ -1,6 +1,6 @@
 """Builds the 4-bit weight versions of the int8 models straight from the model blobs, no checkpoints needed.
 
-    PYTHONPATH=.cache/pylib:benchmark python benchmark/export/lowbit.py [--models s,tc8] [--variants w4a8]
+    python3 benchmark/export/lowbit.py [--models s,tc8] [--variants w4a8]
 
 w4a8 = 4-bit weights (|w| <= 7), activations stay int8. Smaller weights mean smaller products, so more fit in each multiply.
 

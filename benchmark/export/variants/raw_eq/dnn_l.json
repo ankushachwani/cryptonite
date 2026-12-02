@@ -1,0 +1,67 @@
+{
+ "key": "dnn_l",
+ "label": "DNN-L + long filters",
+ "variant": "raw_eq",
+ "n_eval": 3690,
+ "s_in": 1.0,
+ "fp32_acc": 0.8382113821138212,
+ "int8_acc": 0.8401084010840109,
+ "int8_vs_fp32_agree": 0.9533875338753387,
+ "all4890_acc": 0.8447852760736196,
+ "val_acc": 0.8613310507168842,
+ "mfcc_int8_acc": 0.8612466124661247,
+ "mfcc_fp32_acc": 0.8601626016260162,
+ "filters": 10,
+ "taps": 128,
+ "pool": 320,
+ "equalized": true,
+ "arena_bytes": 16492,
+ "blob_bytes": 613384,
+ "macs": 20669464,
+ "weights": 600344,
+ "n_ops": 6,
+ "ops": [
+  {
+   "i": 0,
+   "type": "conv",
+   "tag": "fir",
+   "macs": 20070400,
+   "k": 128
+  },
+  {
+   "i": 1,
+   "type": "affine",
+   "tag": "bn_fir",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 2,
+   "type": "fc",
+   "tag": "fc0",
+   "macs": 213640,
+   "k": 490
+  },
+  {
+   "i": 3,
+   "type": "fc",
+   "tag": "fc1",
+   "macs": 190096,
+   "k": 436
+  },
+  {
+   "i": 4,
+   "type": "fc",
+   "tag": "fc2",
+   "macs": 190096,
+   "k": 436
+  },
+  {
+   "i": 5,
+   "type": "gapfc",
+   "tag": "logits",
+   "macs": 5232,
+   "k": 436
+  }
+ ]
+}

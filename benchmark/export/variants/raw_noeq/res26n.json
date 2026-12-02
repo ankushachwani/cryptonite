@@ -1,0 +1,389 @@
+{
+ "key": "res26n",
+ "label": "res26-narrow + long filters",
+ "variant": "raw_noeq",
+ "n_eval": 3690,
+ "s_in": 1.0,
+ "fp32_acc": 0.9208672086720867,
+ "int8_acc": 0.897289972899729,
+ "int8_vs_fp32_agree": 0.940379403794038,
+ "all4890_acc": 0.896319018404908,
+ "val_acc": 0.9319494971110636,
+ "mfcc_int8_acc": 0.9560975609756097,
+ "mfcc_fp32_acc": 0.9604336043360434,
+ "filters": 40,
+ "taps": 128,
+ "pool": 160,
+ "equalized": false,
+ "arena_bytes": 59820,
+ "blob_bytes": 98348,
+ "macs": 158187828,
+ "weights": 83495,
+ "n_ops": 52,
+ "ops": [
+  {
+   "i": 0,
+   "type": "conv",
+   "tag": "fir",
+   "macs": 81100800,
+   "k": 128
+  },
+  {
+   "i": 1,
+   "type": "affine",
+   "tag": "bn_fir",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 2,
+   "type": "conv",
+   "tag": "conv0+pool",
+   "macs": 670320,
+   "k": 9
+  },
+  {
+   "i": 3,
+   "type": "conv",
+   "tag": "conv1",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 4,
+   "type": "conv",
+   "tag": "conv2",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 5,
+   "type": "add",
+   "tag": "res2",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 6,
+   "type": "affine",
+   "tag": "bn2",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 7,
+   "type": "conv",
+   "tag": "conv3",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 8,
+   "type": "conv",
+   "tag": "conv4",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 9,
+   "type": "add",
+   "tag": "res4",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 10,
+   "type": "affine",
+   "tag": "bn4",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 11,
+   "type": "conv",
+   "tag": "conv5",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 12,
+   "type": "conv",
+   "tag": "conv6",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 13,
+   "type": "add",
+   "tag": "res6",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 14,
+   "type": "affine",
+   "tag": "bn6",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 15,
+   "type": "conv",
+   "tag": "conv7",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 16,
+   "type": "conv",
+   "tag": "conv8",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 17,
+   "type": "add",
+   "tag": "res8",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 18,
+   "type": "affine",
+   "tag": "bn8",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 19,
+   "type": "conv",
+   "tag": "conv9",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 20,
+   "type": "conv",
+   "tag": "conv10",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 21,
+   "type": "add",
+   "tag": "res10",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 22,
+   "type": "affine",
+   "tag": "bn10",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 23,
+   "type": "conv",
+   "tag": "conv11",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 24,
+   "type": "conv",
+   "tag": "conv12",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 25,
+   "type": "add",
+   "tag": "res12",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 26,
+   "type": "affine",
+   "tag": "bn12",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 27,
+   "type": "conv",
+   "tag": "conv13",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 28,
+   "type": "conv",
+   "tag": "conv14",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 29,
+   "type": "add",
+   "tag": "res14",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 30,
+   "type": "affine",
+   "tag": "bn14",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 31,
+   "type": "conv",
+   "tag": "conv15",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 32,
+   "type": "conv",
+   "tag": "conv16",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 33,
+   "type": "add",
+   "tag": "res16",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 34,
+   "type": "affine",
+   "tag": "bn16",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 35,
+   "type": "conv",
+   "tag": "conv17",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 36,
+   "type": "conv",
+   "tag": "conv18",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 37,
+   "type": "add",
+   "tag": "res18",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 38,
+   "type": "affine",
+   "tag": "bn18",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 39,
+   "type": "conv",
+   "tag": "conv19",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 40,
+   "type": "conv",
+   "tag": "conv20",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 41,
+   "type": "add",
+   "tag": "res20",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 42,
+   "type": "affine",
+   "tag": "bn20",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 43,
+   "type": "conv",
+   "tag": "conv21",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 44,
+   "type": "conv",
+   "tag": "conv22",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 45,
+   "type": "add",
+   "tag": "res22",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 46,
+   "type": "affine",
+   "tag": "bn22",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 47,
+   "type": "conv",
+   "tag": "conv23",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 48,
+   "type": "conv",
+   "tag": "conv24",
+   "macs": 3184020,
+   "k": 171
+  },
+  {
+   "i": 49,
+   "type": "add",
+   "tag": "res24",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 50,
+   "type": "affine",
+   "tag": "bn24",
+   "macs": 0,
+   "k": 0
+  },
+  {
+   "i": 51,
+   "type": "gapfc",
+   "tag": "head",
+   "macs": 228,
+   "k": 19
+  }
+ ]
+}
