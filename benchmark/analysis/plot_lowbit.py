@@ -1,5 +1,5 @@
 """4-bit weights on the RSA path: int8 vs w4a8 from the board runs.
-    PYTHONPATH=.cache/pylib python3 benchmark/analysis/plot_lowbit.py
+    python3 benchmark/analysis/plot_lowbit.py
 Writes results/figures/lowbit_{speed,slots}.png|pdf and results/tables/lowbit_{models,summary}.csv|md
 """
 import json, os

@@ -1,5 +1,5 @@
 """Tables and figures for the optimizations, from the board runs.
-    PYTHONPATH=.cache/pylib python3 benchmark/analysis/plot_rsa_opt.py
+    python3 benchmark/analysis/plot_rsa_opt.py
 Writes results/figures/rsa_opt_{gains,models,breakdown}.png|pdf and results/tables/rsa_opt_*.csv|md, hybrid_models.csv|md
 """
 import os

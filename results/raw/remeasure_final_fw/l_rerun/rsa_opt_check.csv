@@ -1,0 +1,5 @@
+model,mask,clip,board_pred,sim_pred,bit_exact
+l,0,2,0,0,1
+l,1,2,0,0,1
+l,8,2,0,0,1
+l,24,2,0,0,1
